@@ -72,13 +72,13 @@ export function ShiftModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 glass-backdrop flex items-center justify-center p-4">
       {!activeShift ? (
         <form
           onSubmit={handleOpenShift}
-          className="w-full max-w-md bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden"
+          className="w-full max-w-md glass-modal border rounded-xl overflow-hidden"
         >
-          <div className="px-6 py-4 border-b border-[#242936] flex items-center justify-between">
+          <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
             <h2 className="text-base font-semibold text-[#F1F5F9]">Open Register Shift</h2>
             <button
               type="button"
@@ -107,7 +107,7 @@ export function ShiftModal({
                 value={openingInput}
                 onChange={(e) => setOpeningInput(e.target.value)}
                 required
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-base font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-base font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
               />
             </div>
 
@@ -121,16 +121,16 @@ export function ShiftModal({
                 onChange={(e) => setNotes(e.target.value)}
                 maxLength={300}
                 placeholder="Morning counter, Register 1..."
-                className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
               />
             </div>
           </div>
 
-          <div className="px-6 py-4 border-t border-[#242936] bg-[#0D1015] flex justify-end gap-3">
+          <div className="px-6 py-4 border-t border-white/10 glass-inset flex justify-end gap-3">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-[#242936] text-xs font-medium text-[#94A3B8] cursor-pointer"
+              className="px-4 py-2 rounded-lg glass-surface border text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
             >
               Cancel
             </button>
@@ -146,9 +146,9 @@ export function ShiftModal({
       ) : (
         <form
           onSubmit={handleCloseShift}
-          className="w-full max-w-md bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden"
+          className="w-full max-w-md glass-modal border rounded-xl overflow-hidden"
         >
-          <div className="px-6 py-4 border-b border-[#242936] flex items-center justify-between">
+          <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
             <div>
               <h2 className="text-base font-semibold text-[#F1F5F9]">Close & Reconcile Shift</h2>
               <p className="text-xs text-[#94A3B8]">
@@ -171,7 +171,7 @@ export function ShiftModal({
               </div>
             )}
 
-            <div className="p-4 rounded-lg bg-[#0D1015] border border-[#242936] space-y-2 text-xs">
+            <div className="p-4 rounded-lg glass-inset border space-y-2 text-xs">
               <div className="flex justify-between text-[#94A3B8]">
                 <span>Opening Float</span>
                 <span className="font-mono tabular-nums text-[#F1F5F9]">
@@ -198,7 +198,7 @@ export function ShiftModal({
                   </span>
                 </div>
               )}
-              <div className="flex justify-between pt-2 border-t border-[#242936] font-semibold text-[#F1F5F9]">
+              <div className="flex justify-between pt-2 border-t border-white/10 font-semibold text-[#F1F5F9]">
                 <span>Expected Drawer Cash</span>
                 <span className="font-mono tabular-nums">
                   {formatCents(activeShift.expectedCashCents, store.currencySymbol)}
@@ -217,16 +217,16 @@ export function ShiftModal({
                 value={countedInput}
                 onChange={(e) => setCountedInput(e.target.value)}
                 required
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-base font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-base font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
               />
             </div>
 
-            <div className="flex items-center justify-between p-3 rounded-lg bg-[#171B23] border border-[#242936] text-xs">
+            <div className="flex items-center justify-between p-3 rounded-lg glass-surface border text-xs">
               <span className="text-[#94A3B8]">Drawer Variance</span>
               <span
                 className={`font-mono font-semibold tabular-nums ${
                   varianceCents === 0
-                    ? 'text-emerald-400'
+                    ? 'text-sage-400'
                     : varianceCents > 0
                       ? 'text-amber-400'
                       : 'text-red-400'
@@ -248,16 +248,16 @@ export function ShiftModal({
                 onChange={(e) => setNotes(e.target.value)}
                 maxLength={300}
                 placeholder="Safe drop or drawer notes..."
-                className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
               />
             </div>
           </div>
 
-          <div className="px-6 py-4 border-t border-[#242936] bg-[#0D1015] flex justify-end gap-3">
+          <div className="px-6 py-4 border-t border-white/10 glass-inset flex justify-end gap-3">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-lg border border-[#242936] text-xs font-medium text-[#94A3B8] cursor-pointer"
+              className="px-4 py-2 rounded-lg glass-surface border text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
             >
               Keep Open
             </button>

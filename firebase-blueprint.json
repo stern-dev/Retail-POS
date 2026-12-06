@@ -50,6 +50,62 @@
           "maxLength": 200,
           "description": "Custom return policy or thank-you message at bottom of receipts."
         },
+        "receiptBusinessName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional business name override shown on digital and printable receipts."
+        },
+        "receiptTagline": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100,
+          "description": "Optional short subtitle or tagline shown under the receipt business name."
+        },
+        "receiptLogoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24000,
+          "description": "Compact auto-resized data URL or HTTPS image URL for the receipt header logo."
+        },
+        "receiptEmail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100,
+          "description": "Customer support or store email displayed on receipts."
+        },
+        "receiptWebsite": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Store website or social link displayed on receipts."
+        },
+        "receiptFooterSecondary": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Optional secondary receipt footer message (promo, hours, or social handle)."
+        },
+        "receiptShowLogo": {
+          "type": "boolean",
+          "description": "Whether to show the store logo on receipts."
+        },
+        "receiptShowAddress": {
+          "type": "boolean",
+          "description": "Whether to show the store address on receipts."
+        },
+        "receiptShowPhone": {
+          "type": "boolean",
+          "description": "Whether to show the store phone number on receipts."
+        },
+        "receiptShowEmail": {
+          "type": "boolean",
+          "description": "Whether to show the store email on receipts."
+        },
+        "receiptShowWebsite": {
+          "type": "boolean",
+          "description": "Whether to show the store website on receipts."
+        },
         "seededStarterCatalog": {
           "type": "boolean",
           "description": "Tracks whether the boutique starter catalog has been seeded."
@@ -88,7 +144,13 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 40,
-          "description": "Unique SKU or barcode identifier."
+          "description": "Unique SKU identifier."
+        },
+        "barcode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64,
+          "description": "Optional retail barcode (UPC, EAN, Code 128, QR)."
         },
         "name": {
           "type": "string",
@@ -314,6 +376,130 @@
         "closedAt",
         "updatedAt"
       ]
+    },
+    "StoreStaffMember": {
+      "title": "StoreStaffMember",
+      "description": "Accepted employee membership and assigned POS role for a store.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["manager", "cashier"]
+        },
+        "inviteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "inviteId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Email invitation and active membership index connecting employees to a store.",
+      "type": "object",
+      "properties": {
+        "storeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "storeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitedByEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["manager", "cashier"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "declined"]
+        },
+        "staffUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "storeId",
+        "storeName",
+        "ownerId",
+        "invitedByEmail",
+        "email",
+        "role",
+        "status",
+        "staffUid",
+        "staffName",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -332,6 +518,14 @@
     "/stores/{storeId}/shifts/{shiftId}": {
       "schema": { "$ref": "#/entities/Shift" },
       "description": "Register cash drawer shifts for a store."
+    },
+    "/stores/{storeId}/staff/{memberUid}": {
+      "schema": { "$ref": "#/entities/StoreStaffMember" },
+      "description": "Authoritative accepted staff members and roles for a store."
+    },
+    "/staffInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Store staff invitations and employee membership lookup index."
     }
   }
 }

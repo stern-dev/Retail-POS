@@ -1,12 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
+  Mic,
+  MicOff,
   Minus,
   Plus,
+  ScanBarcode,
   Search,
   ShoppingBag,
   StickyNote,
   Tag,
   Trash2,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
 import {
   CartItem,
@@ -22,13 +30,33 @@ import {
   computeCartUnitPriceCents,
   computeTicketTotals,
   formatCents,
+  generateReceiptNumber,
   parseCurrencyInputToCents,
 } from '../lib/format';
-import { completeCheckoutTransaction, seedStarterCatalog } from '../services/posService';
+import { QueuedOfflineOrder } from '../lib/offlineQueue';
+import { loadScannerMuted, playScanBeep, saveScannerMuted } from '../lib/scannerAudio';
+import {
+  loadVoiceReadbackMuted,
+  parseVoiceCommand,
+  saveVoiceReadbackMuted,
+  speakVoiceConfirmation,
+} from '../lib/voiceCommands';
+import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
+import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
+import {
+  CheckoutPayload,
+  completeCheckoutTransaction,
+  isOfflineNetworkError,
+  seedStarterCatalog,
+} from '../services/posService';
 import { ProductVisual } from './ProductVisual';
 import { ModifierModal } from './ModifierModal';
 import { CheckoutModal } from './CheckoutModal';
 import { ReceiptModal } from './ReceiptModal';
+import { CameraScannerModal, ScanBannerState } from './CameraScannerModal';
+import { ProductEditorModal } from './ProductEditorModal';
+import { VoiceCommandBar, VoiceFeedbackState } from './VoiceCommandBar';
+import { getCategoryAccentStyle } from '../lib/themeAccents';
 
 interface RegisterViewProps {
   store: Store;
@@ -36,7 +64,26 @@ interface RegisterViewProps {
   activeShift: Shift | null;
   cashierUid: string;
   cashierName: string;
+  isOnline: boolean;
+  scannerPaused?: boolean;
+  canManageCatalog?: boolean;
+  onQueueOfflineOrder: (queued: QueuedOfflineOrder) => Order;
   onOpenShiftModal: () => void;
+}
+
+function getDefaultModifiers(product: Product): SelectedModifier[] {
+  const list: SelectedModifier[] = [];
+  for (const group of product.modifierGroups) {
+    if (group.required && group.options.length > 0) {
+      const opt = group.options[0];
+      list.push({
+        groupName: group.name,
+        optionLabel: opt.label,
+        priceDeltaCents: opt.priceDeltaCents,
+      });
+    }
+  }
+  return list;
 }
 
 export function RegisterView({
@@ -45,6 +92,10 @@ export function RegisterView({
   activeShift,
   cashierUid,
   cashierName,
+  isOnline,
+  scannerPaused = false,
+  canManageCatalog = true,
+  onQueueOfflineOrder,
   onOpenShiftModal,
 }: RegisterViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -60,6 +111,20 @@ export function RegisterView({
   const [showOrderNote, setShowOrderNote] = useState(false);
 
   const [modifierProduct, setModifierProduct] = useState<Product | null>(null);
+  const [editingModifierCartKey, setEditingModifierCartKey] = useState<string | null>(null);
+  const [showCameraScanner, setShowCameraScanner] = useState(false);
+  const [quickCreateBarcode, setQuickCreateBarcode] = useState<string | null>(null);
+  const [scannerMuted, setScannerMuted] = useState<boolean>(() => loadScannerMuted());
+  const [scanBanner, setScanBanner] = useState<ScanBannerState | null>(null);
+
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceReadbackMuted, setVoiceReadbackMuted] = useState<boolean>(() =>
+    loadVoiceReadbackMuted(),
+  );
+  const [isTtsSpeaking, setIsTtsSpeaking] = useState(false);
+  const [lastAddedCartKey, setLastAddedCartKey] = useState<string | null>(null);
+  const [voiceFeedback, setVoiceFeedback] = useState<VoiceFeedbackState | null>(null);
+
   const [showCheckout, setShowCheckout] = useState(false);
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
@@ -84,6 +149,7 @@ export function RegisterView({
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
+        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
         p.category.toLowerCase().includes(q)
       );
     });
@@ -96,6 +162,16 @@ export function RegisterView({
     }
     return map;
   }, [cart]);
+
+  useEffect(() => {
+    if (!scanBanner || scanBanner.kind !== 'matched') return;
+    const timer = window.setTimeout(() => {
+      setScanBanner((current) =>
+        current && current.kind === 'matched' && current.code === scanBanner.code ? null : current,
+      );
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [scanBanner]);
 
   const discountValue = useMemo(() => {
     if (discountType === 'none') return 0;
@@ -139,54 +215,410 @@ export function RegisterView({
     [cart, discountType, discountValue, store.taxRatePercent, taxExempt, tipCents],
   );
 
-  const addItemToCart = (
-    product: Product,
-    selectedModifiers: SelectedModifier[],
-    note: string,
-    qtyToAdd: number,
-  ) => {
-    const currentInCart = cartQtyByProduct.get(product.id) || 0;
-    if (product.trackInventory && currentInCart + qtyToAdd > product.stockQty) {
-      return;
-    }
+  const addItemToCart = useCallback(
+    (
+      product: Product,
+      selectedModifiers: SelectedModifier[],
+      note: string,
+      qtyToAdd: number,
+      replaceCartKey?: string | null,
+    ): string => {
+      const modSignature = selectedModifiers
+        .map((m) => `${m.groupName}:${m.optionLabel}`)
+        .sort()
+        .join('|');
+      const cartKey = `${product.id}__${modSignature}__${note}`;
 
-    const modSignature = selectedModifiers
-      .map((m) => `${m.groupName}:${m.optionLabel}`)
-      .sort()
-      .join('|');
-    const cartKey = `${product.id}__${modSignature}__${note}`;
+      setCart((prev) => {
+        let baseList = prev;
+        if (replaceCartKey) {
+          baseList = prev
+            .map((item) =>
+              item.cartKey === replaceCartKey ? { ...item, qty: item.qty - 1 } : item,
+            )
+            .filter((item) => item.qty > 0);
+        }
 
-    setCart((prev) => {
-      const idx = prev.findIndex((item) => item.cartKey === cartKey);
-      if (idx >= 0) {
-        const updated = [...prev];
-        updated[idx] = { ...updated[idx], qty: updated[idx].qty + qtyToAdd };
-        return updated;
+        const currentInCart = baseList
+          .filter((i) => i.productId === product.id)
+          .reduce((s, i) => s + i.qty, 0);
+
+        if (isOnline && product.trackInventory && currentInCart + qtyToAdd > product.stockQty) {
+          return prev;
+        }
+
+        const idx = baseList.findIndex((item) => item.cartKey === cartKey);
+        if (idx >= 0) {
+          const updated = [...baseList];
+          updated[idx] = { ...updated[idx], qty: updated[idx].qty + qtyToAdd };
+          return updated;
+        }
+        return [
+          ...baseList,
+          {
+            cartKey,
+            productId: product.id,
+            sku: product.sku,
+            name: product.name,
+            basePriceCents: product.priceCents,
+            selectedModifiers,
+            note,
+            qty: qtyToAdd,
+            trackInventory: product.trackInventory,
+            maxStockQty: product.stockQty,
+          },
+        ];
+      });
+
+      setLastAddedCartKey(cartKey);
+      return cartKey;
+    },
+    [isOnline],
+  );
+
+  const findProductByCode = useCallback(
+    (list: Product[], rawCode: string): Product | undefined => {
+      const lower = rawCode.trim().toLowerCase();
+      if (!lower) return undefined;
+      return (
+        list.find((p) => p.barcode && p.barcode.trim().toLowerCase() === lower) ||
+        list.find((p) => p.sku.trim().toLowerCase() === lower)
+      );
+    },
+    [],
+  );
+
+  const handleBarcodeScan = useCallback(
+    (rawCode: string) => {
+      const code = rawCode.trim();
+      if (!code) return;
+
+      const activeMatch = findProductByCode(activeProducts, code);
+      if (!activeMatch) {
+        const inactiveMatch = findProductByCode(products, code);
+        if (!scannerMuted) playScanBeep('error');
+        if (inactiveMatch) {
+          setScanBanner({ kind: 'inactive', code, product: inactiveMatch });
+        } else {
+          setScanBanner({ kind: 'unknown', code });
+        }
+        return;
       }
-      return [
-        ...prev,
-        {
-          cartKey,
-          productId: product.id,
-          sku: product.sku,
-          name: product.name,
-          basePriceCents: product.priceCents,
-          selectedModifiers,
-          note,
-          qty: qtyToAdd,
-          trackInventory: product.trackInventory,
-          maxStockQty: product.stockQty,
-        },
-      ];
+
+      const inCart = cartQtyByProduct.get(activeMatch.id) || 0;
+      if (isOnline && activeMatch.trackInventory && inCart >= activeMatch.stockQty) {
+        if (!scannerMuted) playScanBeep('error');
+        setScanBanner({ kind: 'out_of_stock', code, product: activeMatch });
+        return;
+      }
+
+      const defaultMods = getDefaultModifiers(activeMatch);
+      const cartKey = addItemToCart(activeMatch, defaultMods, '', 1);
+      if (!scannerMuted) playScanBeep('success');
+      setScanBanner({
+        kind: 'matched',
+        code,
+        product: activeMatch,
+        cartKey,
+        hasModifiers: activeMatch.modifierGroups.length > 0,
+      });
+    },
+    [activeProducts, products, findProductByCode, cartQtyByProduct, isOnline, addItemToCart, scannerMuted],
+  );
+
+  const anyModalOpen =
+    Boolean(modifierProduct) ||
+    showCheckout ||
+    Boolean(completedOrder) ||
+    showCameraScanner ||
+    quickCreateBarcode !== null ||
+    scannerPaused;
+
+  useBarcodeScanner({
+    enabled: !anyModalOpen,
+    onScan: handleBarcodeScan,
+  });
+
+  const notifyVoice = useCallback(
+    (kind: VoiceFeedbackState['kind'], message: string, spokenText: string, transcript: string) => {
+      setVoiceFeedback({ kind, message, transcript });
+      if (!voiceReadbackMuted) {
+        speakVoiceConfirmation(spokenText, setIsTtsSpeaking);
+      }
+    },
+    [voiceReadbackMuted],
+  );
+
+  const executeVoiceCommand = useCallback(
+    (transcript: string) => {
+      const intent = parseVoiceCommand(transcript, activeProducts, cart);
+
+      switch (intent.type) {
+        case 'stop_voice':
+          setVoiceEnabled(false);
+          setVoiceFeedback({
+            kind: 'info',
+            message: 'Voice Command mode turned off.',
+            transcript,
+          });
+          if (!voiceReadbackMuted) {
+            speakVoiceConfirmation('Voice commands off', setIsTtsSpeaking);
+          }
+          return;
+
+        case 'checkout':
+          if (cart.length === 0) {
+            notifyVoice('error', 'Ticket is empty. Add items before checkout.', 'Ticket is empty', transcript);
+            return;
+          }
+          if (!activeShift) {
+            notifyVoice(
+              'info',
+              'Register shift is closed. Opening shift drawer.',
+              'Please open a register shift first',
+              transcript,
+            );
+            onOpenShiftModal();
+            return;
+          }
+          notifyVoice('success', 'Opening checkout.', 'Opening checkout', transcript);
+          setCheckoutError(null);
+          setShowCheckout(true);
+          return;
+
+        case 'clear_ticket':
+          setCart([]);
+          setDiscountType('none');
+          setDiscountRaw('');
+          setShowDiscountEditor(false);
+          setTaxExempt(false);
+          setTipPercentPreset(0);
+          setCustomTipRaw('');
+          setOrderNote('');
+          setShowOrderNote(false);
+          setLastAddedCartKey(null);
+          notifyVoice('success', 'Ticket cleared.', 'Ticket cleared', transcript);
+          return;
+
+        case 'void_last': {
+          if (cart.length === 0) {
+            notifyVoice('error', 'Ticket is already empty.', 'Ticket is empty', transcript);
+            return;
+          }
+          const target =
+            (lastAddedCartKey && cart.find((c) => c.cartKey === lastAddedCartKey)) ||
+            cart[cart.length - 1];
+          setCart((prev) => prev.filter((c) => c.cartKey !== target.cartKey));
+          setLastAddedCartKey(null);
+          notifyVoice(
+            'success',
+            `Voided ${target.name}.`,
+            `Voided ${target.name}`,
+            transcript,
+          );
+          return;
+        }
+
+        case 'remove_item': {
+          setCart((prev) =>
+            prev
+              .map((item) =>
+                item.cartKey === intent.item.cartKey
+                  ? { ...item, qty: item.qty - intent.qty }
+                  : item,
+              )
+              .filter((item) => item.qty > 0),
+          );
+          notifyVoice(
+            'success',
+            `Removed ${intent.qty} × ${intent.item.name}.`,
+            `Removed ${intent.qty} ${intent.item.name}`,
+            transcript,
+          );
+          return;
+        }
+
+        case 'set_tax_exempt':
+          setTaxExempt(intent.exempt);
+          notifyVoice(
+            'success',
+            intent.exempt ? 'Tax-exempt applied.' : 'Standard tax restored.',
+            intent.exempt ? 'Tax exempt applied' : 'Standard tax applied',
+            transcript,
+          );
+          return;
+
+        case 'set_tip_percent':
+          if (
+            intent.percent === 0 ||
+            intent.percent === 10 ||
+            intent.percent === 15 ||
+            intent.percent === 20
+          ) {
+            setTipPercentPreset(intent.percent);
+          } else {
+            setTipPercentPreset('custom');
+            const customCents = Math.round((preTipTotals.taxableBase * intent.percent) / 100);
+            setCustomTipRaw((customCents / 100).toFixed(2));
+          }
+          notifyVoice(
+            'success',
+            intent.percent === 0 ? 'Tip removed.' : `Applied ${intent.percent}% tip.`,
+            intent.percent === 0 ? 'Tip removed' : `Applied ${intent.percent} percent tip`,
+            transcript,
+          );
+          return;
+
+        case 'set_custom_tip_cents':
+          setTipPercentPreset('custom');
+          setCustomTipRaw((intent.cents / 100).toFixed(2));
+          notifyVoice(
+            'success',
+            `Applied ${formatCents(intent.cents, store.currencySymbol)} tip.`,
+            `Applied ${(intent.cents / 100).toFixed(2)} dollar tip`,
+            transcript,
+          );
+          return;
+
+        case 'clear_discount':
+          setDiscountType('none');
+          setDiscountRaw('');
+          notifyVoice('success', 'Discount removed.', 'Discount removed', transcript);
+          return;
+
+        case 'set_discount_percent':
+          setDiscountType('percent');
+          setDiscountRaw(String(intent.percent));
+          setShowDiscountEditor(true);
+          notifyVoice(
+            'success',
+            `Applied ${intent.percent}% discount.`,
+            `Applied ${intent.percent} percent discount`,
+            transcript,
+          );
+          return;
+
+        case 'set_discount_fixed_cents':
+          setDiscountType('fixed');
+          setDiscountRaw((intent.cents / 100).toFixed(2));
+          setShowDiscountEditor(true);
+          notifyVoice(
+            'success',
+            `Applied ${formatCents(intent.cents, store.currencySymbol)} discount.`,
+            `Applied ${(intent.cents / 100).toFixed(2)} dollar discount`,
+            transcript,
+          );
+          return;
+
+        case 'add_item': {
+          if (isOnline && intent.product.trackInventory) {
+            const inCart = cartQtyByProduct.get(intent.product.id) || 0;
+            const available = Math.max(0, intent.product.stockQty - inCart);
+            if (available < intent.qty) {
+              notifyVoice(
+                'error',
+                available === 0
+                  ? `${intent.product.name} is out of stock.`
+                  : `Only ${available} × ${intent.product.name} left in stock.`,
+                available === 0
+                  ? `${intent.product.name} is out of stock`
+                  : `Only ${available} left in stock`,
+                transcript,
+              );
+              return;
+            }
+          }
+          const defaultMods = getDefaultModifiers(intent.product);
+          addItemToCart(intent.product, defaultMods, '', intent.qty);
+          notifyVoice(
+            'success',
+            `Added ${intent.qty} × ${intent.product.name}.`,
+            `Added ${intent.qty} ${intent.product.name}`,
+            transcript,
+          );
+          return;
+        }
+
+        case 'not_found':
+          notifyVoice(
+            'error',
+            `No catalog match for "${intent.query}".`,
+            `Could not find ${intent.query}`,
+            transcript,
+          );
+          return;
+
+        case 'not_in_cart':
+          notifyVoice(
+            'error',
+            `"${intent.query}" is not on the ticket.`,
+            `${intent.query} is not on the ticket`,
+            transcript,
+          );
+          return;
+
+        case 'unrecognized':
+          notifyVoice(
+            'info',
+            `Couldn't understand "${intent.transcript}".`,
+            'Command not recognized',
+            transcript,
+          );
+      }
+    },
+    [
+      activeProducts,
+      cart,
+      activeShift,
+      lastAddedCartKey,
+      preTipTotals.taxableBase,
+      store.currencySymbol,
+      isOnline,
+      cartQtyByProduct,
+      addItemToCart,
+      notifyVoice,
+      voiceReadbackMuted,
+      onOpenShiftModal,
+    ],
+  );
+
+  const voicePaused =
+    isTtsSpeaking ||
+    Boolean(modifierProduct) ||
+    showCheckout ||
+    Boolean(completedOrder) ||
+    quickCreateBarcode !== null ||
+    scannerPaused;
+
+  const speechState = useSpeechRecognition({
+    enabled: voiceEnabled,
+    paused: voicePaused,
+    onCommand: executeVoiceCommand,
+  });
+
+  const handleToggleVoiceReadbackMute = () => {
+    setVoiceReadbackMuted((prev) => {
+      const next = !prev;
+      saveVoiceReadbackMuted(next);
+      return next;
+    });
+  };
+
+  const handleToggleMute = () => {
+    setScannerMuted((prev) => {
+      const next = !prev;
+      saveScannerMuted(next);
+      return next;
     });
   };
 
   const handleProductClick = (product: Product) => {
     const inCart = cartQtyByProduct.get(product.id) || 0;
-    if (product.trackInventory && inCart >= product.stockQty) {
+    if (isOnline && product.trackInventory && inCart >= product.stockQty) {
       return;
     }
     if (product.modifierGroups.length > 0) {
+      setEditingModifierCartKey(null);
       setModifierProduct(product);
     } else {
       addItemToCart(product, [], '', 1);
@@ -195,11 +627,12 @@ export function RegisterView({
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      const exactSku = activeProducts.find((p) => p.sku.toLowerCase() === q);
-      if (exactSku) {
+      const trimmed = searchQuery.trim();
+      const matched = findProductByCode(products, trimmed);
+      const looksLikeCode = /^[a-zA-Z0-9\-_.]{4,}$/.test(trimmed);
+      if (matched || looksLikeCode) {
         e.preventDefault();
-        handleProductClick(exactSku);
+        handleBarcodeScan(trimmed);
         setSearchQuery('');
       }
     }
@@ -212,7 +645,7 @@ export function RegisterView({
       const totalForProduct = prev
         .filter((i) => i.productId === target.productId)
         .reduce((s, i) => s + i.qty, 0);
-      if (delta > 0 && target.trackInventory && totalForProduct >= target.maxStockQty) {
+      if (isOnline && delta > 0 && target.trackInventory && totalForProduct >= target.maxStockQty) {
         return prev;
       }
       return prev
@@ -254,34 +687,67 @@ export function RegisterView({
     if (!activeShift) return;
     setCheckoutSubmitting(true);
     setCheckoutError(null);
+
+    const checkoutPayload: CheckoutPayload = {
+      items: cart,
+      subtotalCents: totals.subtotalCents,
+      discountType,
+      discountValue,
+      discountCents: totals.discountCents,
+      taxRatePercent: totals.effectiveTaxRate,
+      taxCents: totals.taxCents,
+      tipCents: totals.tipCents,
+      totalCents: totals.totalCents,
+      paymentMethod: payment.paymentMethod,
+      cashTenderedCents: payment.cashTenderedCents,
+      cardPaidCents: payment.cardPaidCents,
+      changeDueCents: payment.changeDueCents,
+      orderNote,
+    };
+
+    const queueLocally = () => {
+      const queued: QueuedOfflineOrder = {
+        offlineId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        storeId: store.id,
+        shiftId: activeShift.id,
+        cashierUid,
+        cashierName,
+        receiptNumber: generateReceiptNumber(),
+        queuedAtMs: Date.now(),
+        payload: checkoutPayload,
+      };
+      const offlineOrder = onQueueOfflineOrder(queued);
+      setShowCheckout(false);
+      clearTicket();
+      setCompletedOrder(offlineOrder);
+    };
+
+    if (!isOnline) {
+      queueLocally();
+      setCheckoutSubmitting(false);
+      return;
+    }
+
     try {
       const order = await completeCheckoutTransaction(
         store.id,
         activeShift.id,
         cashierUid,
         cashierName,
-        {
-          items: cart,
-          subtotalCents: totals.subtotalCents,
-          discountType,
-          discountValue,
-          discountCents: totals.discountCents,
-          taxRatePercent: totals.effectiveTaxRate,
-          taxCents: totals.taxCents,
-          tipCents: totals.tipCents,
-          totalCents: totals.totalCents,
-          paymentMethod: payment.paymentMethod,
-          cashTenderedCents: payment.cashTenderedCents,
-          cardPaidCents: payment.cardPaidCents,
-          changeDueCents: payment.changeDueCents,
-          orderNote,
-        },
+        checkoutPayload,
       );
       setShowCheckout(false);
       clearTicket();
       setCompletedOrder(order);
     } catch (err) {
-      setCheckoutError(err instanceof Error ? err.message : 'Checkout failed.');
+      if (
+        (err instanceof Error && err.message === 'OFFLINE_NETWORK_ERROR') ||
+        isOfflineNetworkError(err)
+      ) {
+        queueLocally();
+      } else {
+        setCheckoutError(err instanceof Error ? err.message : 'Checkout failed.');
+      }
     } finally {
       setCheckoutSubmitting(false);
     }
@@ -301,7 +767,7 @@ export function RegisterView({
       {/* Left/Center Product Catalog */}
       <section className="flex-1 flex flex-col min-w-0 min-h-0 p-6 gap-5 overflow-y-auto">
         {!activeShift && (
-          <div className="px-4 py-3 rounded-xl bg-[#11141A] border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 py-3 rounded-xl glass-panel border border-amber-500/40 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-[#CBD5E1]">
               Register drawer is closed. Open a shift with your starting float to ring up sales.
             </p>
@@ -315,37 +781,195 @@ export function RegisterView({
           </div>
         )}
 
-        {/* Search + Category Filter Row */}
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={handleSearchKeyDown}
-              placeholder="Search item name or scan SKU (press Enter)..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-lg bg-[#11141A] border border-[#242936] text-sm text-[#F1F5F9] placeholder-[#64748B] focus:outline-none focus:border-amber-500"
-            />
+        {/* Search + Scanner Controls + Category Filter Row */}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 flex-1 min-w-[280px]">
+            <div className="relative flex-1 min-w-[180px]">
+              <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder="Search item or scan SKU / barcode..."
+                className="w-full pl-10 pr-4 py-2.5 rounded-lg glass-panel border text-sm text-[#F1F5F9] placeholder-[#64748B] focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowCameraScanner((prev) => !prev)}
+              className={`px-3.5 py-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                showCameraScanner
+                  ? 'bg-terracotta-500/15 backdrop-blur-md border-terracotta-500 text-terracotta-300'
+                  : 'glass-panel hover:border-terracotta-500/60 text-[#F1F5F9]'
+              }`}
+              title="Toggle live camera barcode scanner"
+            >
+              <ScanBarcode className="w-4 h-4 text-terracotta-400 shrink-0" />
+              <span>Launch Camera Scanner</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceEnabled((prev) => !prev);
+                setVoiceFeedback(null);
+              }}
+              className={`px-3.5 py-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                voiceEnabled
+                  ? 'bg-sage-500/15 backdrop-blur-md border-sage-500 text-sage-300'
+                  : 'glass-panel hover:border-sage-500/60 text-[#F1F5F9]'
+              }`}
+              title="Toggle hands-free Voice Command mode"
+            >
+              {voiceEnabled ? (
+                <Mic className="w-4 h-4 text-sage-400 shrink-0" />
+              ) : (
+                <MicOff className="w-4 h-4 text-[#94A3B8] shrink-0" />
+              )}
+              <span>Voice Command</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              className={`p-2.5 rounded-lg glass-panel border transition-colors cursor-pointer shrink-0 ${
+                scannerMuted ? 'text-[#64748B] hover:text-[#CBD5E1]' : 'text-amber-400 hover:border-amber-500/60'
+              }`}
+              aria-label={scannerMuted ? 'Unmute scanner beep' : 'Mute scanner beep'}
+              title={scannerMuted ? 'Scanner beep muted' : 'Scanner beep enabled'}
+            >
+              {scannerMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+            </button>
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#11141A] border border-[#242936] overflow-x-auto">
-            {categories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setSelectedCategory(cat)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  selectedCategory === cat
-                    ? 'bg-[#242936] text-amber-400'
-                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
+          <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border overflow-x-auto">
+            {categories.map((cat) => {
+              const catAccent = getCategoryAccentStyle(cat);
+              const isSelected = selectedCategory === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setSelectedCategory(cat)}
+                  className={`relative px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isSelected
+                      ? catAccent.activeTab
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
           </div>
         </div>
+
+        {voiceEnabled && (
+          <VoiceCommandBar
+            status={speechState.status}
+            isSpeaking={isTtsSpeaking}
+            errorMessage={speechState.errorMessage}
+            interimTranscript={speechState.interimTranscript}
+            feedback={voiceFeedback}
+            readbackMuted={voiceReadbackMuted}
+            onToggleReadbackMute={handleToggleVoiceReadbackMute}
+            onRunTextCommand={executeVoiceCommand}
+            onClose={() => setVoiceEnabled(false)}
+          />
+        )}
+
+        {/* Scan Result Banner */}
+        {scanBanner && (
+          <div
+            className={`px-4 py-2.5 rounded-xl glass-panel border flex flex-wrap items-center justify-between gap-3 text-xs ${
+              scanBanner.kind === 'matched'
+                ? 'border-sage-500/50 text-[#F1F5F9]'
+                : scanBanner.kind === 'unknown'
+                  ? 'border-amber-500/60 text-[#F1F5F9]'
+                  : 'border-red-500/50 text-red-200'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              {scanBanner.kind === 'matched' ? (
+                <CheckCircle2 className="w-4 h-4 text-sage-400 shrink-0" />
+              ) : (
+                <AlertTriangle
+                  className={`w-4 h-4 shrink-0 ${
+                    scanBanner.kind === 'unknown' ? 'text-amber-400' : 'text-red-400'
+                  }`}
+                />
+              )}
+
+              {scanBanner.kind === 'matched' && (
+                <p className="truncate">
+                  Added <span className="font-semibold">{scanBanner.product.name}</span>
+                  <span className="text-[#64748B] mx-1.5">·</span>
+                  <span className="font-mono text-[#94A3B8]">{scanBanner.code}</span>
+                  <span className="text-[#64748B] mx-1.5">·</span>
+                  <span className="font-mono tabular-nums text-sage-300">
+                    {formatCents(scanBanner.product.priceCents, store.currencySymbol)}
+                  </span>
+                </p>
+              )}
+
+              {scanBanner.kind === 'unknown' && (
+                <p className="truncate">
+                  No catalog match for barcode{' '}
+                  <span className="font-mono text-amber-400">{scanBanner.code}</span>
+                </p>
+              )}
+
+              {scanBanner.kind === 'out_of_stock' && (
+                <p className="truncate">
+                  Out of stock: <span className="font-semibold">{scanBanner.product.name}</span> (
+                  <span className="font-mono tabular-nums">{scanBanner.product.stockQty}</span> remaining)
+                </p>
+              )}
+
+              {scanBanner.kind === 'inactive' && (
+                <p className="truncate">
+                  <span className="font-semibold">{scanBanner.product.name}</span> is currently hidden in Inventory.
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {scanBanner.kind === 'matched' && scanBanner.hasModifiers && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingModifierCartKey(scanBanner.cartKey);
+                    setModifierProduct(scanBanner.product);
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-[#171B23] border border-[#242936] hover:border-sage-500/60 text-xs font-medium text-sage-300 cursor-pointer whitespace-nowrap"
+                >
+                  Change Options
+                </button>
+              )}
+
+              {scanBanner.kind === 'unknown' && canManageCatalog && (
+                <button
+                  type="button"
+                  onClick={() => setQuickCreateBarcode(scanBanner.code)}
+                  className="px-3 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+                >
+                  Quick-Create Product
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setScanBanner(null)}
+                className="p-1 rounded text-[#64748B] hover:text-[#F1F5F9] cursor-pointer"
+                aria-label="Dismiss scan message"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Empty Catalog State */}
         {activeProducts.length === 0 ? (
@@ -354,10 +978,12 @@ export function RegisterView({
             <div className="space-y-1 max-w-sm">
               <h3 className="text-base font-semibold text-[#F1F5F9]">No products in your catalog</h3>
               <p className="text-xs text-[#94A3B8]">
-                Load our curated 8-item boutique starter catalog or add products in the Inventory tab.
+                {canManageCatalog
+                  ? 'Load our curated 8-item boutique starter catalog or add products in the Inventory tab.'
+                  : 'Ask your store manager or owner to add catalog items.'}
               </p>
             </div>
-            {!store.seededStarterCatalog && (
+            {canManageCatalog && !store.seededStarterCatalog && (
               <button
                 type="button"
                 onClick={handleSeedStarter}
@@ -380,11 +1006,12 @@ export function RegisterView({
               const remaining = product.trackInventory
                 ? Math.max(0, product.stockQty - inCart)
                 : 999;
-              const outOfStock = product.trackInventory && remaining === 0;
+              const outOfStock = isOnline && product.trackInventory && remaining === 0;
               const lowStock =
                 product.trackInventory &&
                 remaining > 0 &&
                 product.stockQty <= product.lowStockThreshold;
+              const catAccent = getCategoryAccentStyle(product.category);
 
               return (
                 <button
@@ -392,10 +1019,10 @@ export function RegisterView({
                   type="button"
                   onClick={() => handleProductClick(product)}
                   disabled={outOfStock}
-                  className={`group text-left rounded-xl bg-[#11141A] border border-[#242936] overflow-hidden transition-colors flex flex-col ${
+                  className={`group text-left rounded-xl glass-panel border overflow-hidden transition-colors flex flex-col ${
                     outOfStock
                       ? 'opacity-50 cursor-not-allowed'
-                      : 'hover:border-amber-500/60 cursor-pointer'
+                      : `${catAccent.hoverBorder} cursor-pointer`
                   }`}
                 >
                   <div className="aspect-[4/3] w-full relative">
@@ -407,7 +1034,9 @@ export function RegisterView({
                       className="w-full h-full"
                     />
                     {inCart > 0 && (
-                      <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-xs font-semibold tabular-nums">
+                      <span
+                        className={`absolute top-2.5 right-2.5 px-2 py-0.5 rounded font-mono text-xs font-semibold tabular-nums ${catAccent.bgSolidText}`}
+                      >
                         {inCart}
                       </span>
                     )}
@@ -416,10 +1045,14 @@ export function RegisterView({
                   <div className="p-3.5 space-y-1.5 flex-1 flex flex-col justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center gap-1.5 text-[11px] text-[#64748B] truncate">
-                        <span className="font-mono">{product.sku}</span>
+                        <span className={`font-medium truncate ${catAccent.text}`}>
+                          {product.category}
+                        </span>
                         <span aria-hidden="true">·</span>
                         {!product.trackInventory ? (
                           <span>Service</span>
+                        ) : product.stockQty === 0 && !isOnline ? (
+                          <span className="text-amber-400 font-medium">0 cached · Sellable offline</span>
                         ) : outOfStock ? (
                           <span className="text-red-400 font-medium">Out of stock</span>
                         ) : lowStock ? (
@@ -452,9 +1085,9 @@ export function RegisterView({
       </section>
 
       {/* Right Ticket & Payment Panel */}
-      <aside className="w-full lg:w-[390px] xl:w-[420px] shrink-0 bg-[#11141A] border-t lg:border-t-0 lg:border-l border-[#242936] flex flex-col min-h-0">
+      <aside className="w-full lg:w-[390px] xl:w-[420px] shrink-0 glass-panel border-t lg:border-t-0 lg:border-l flex flex-col min-h-0">
         {/* Ticket Header */}
-        <div className="px-5 py-3.5 border-b border-[#242936] flex items-center justify-between gap-3">
+        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold text-[#F1F5F9]">Current Ticket</h2>
             <span className="text-xs font-mono tabular-nums text-[#64748B]">
@@ -467,7 +1100,7 @@ export function RegisterView({
               onClick={() => setShowOrderNote((v) => !v)}
               className={`p-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
                 showOrderNote || orderNote
-                  ? 'border-amber-500/60 text-amber-400 bg-amber-500/10'
+                  ? 'border-terracotta-500/60 text-terracotta-300 bg-terracotta-500/10'
                   : 'border-[#242936] text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
               title="Order note"
@@ -488,14 +1121,14 @@ export function RegisterView({
 
         {/* Optional Order Note */}
         {showOrderNote && (
-          <div className="px-5 py-3 border-b border-[#242936] bg-[#0D1015]">
+          <div className="px-5 py-3 border-b border-white/[0.08] glass-inset">
             <input
               type="text"
               value={orderNote}
               onChange={(e) => setOrderNote(e.target.value)}
               maxLength={300}
               placeholder="Customer name, receipt note, or gift note..."
-              className="w-full px-3 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-xs text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              className="w-full px-3 py-2 rounded-lg bg-[#090B0E]/80 border border-white/[0.08] text-xs text-[#F1F5F9] focus:outline-none focus:border-terracotta-500"
             />
           </div>
         )}
@@ -506,7 +1139,7 @@ export function RegisterView({
             <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center py-8 space-y-1.5">
               <p className="text-sm font-medium text-[#94A3B8]">Ticket is empty</p>
               <p className="text-xs text-[#64748B]">
-                Select items from the catalog or scan a SKU to start a sale.
+                Select items from the catalog or scan a barcode / SKU to start a sale.
               </p>
             </div>
           ) : (
@@ -526,7 +1159,7 @@ export function RegisterView({
                         </p>
                       )}
                       {item.note && (
-                        <p className="text-xs text-amber-400/90 mt-0.5">Note: {item.note}</p>
+                        <p className="text-xs text-terracotta-300/90 mt-0.5">Note: {item.note}</p>
                       )}
                     </div>
                     <span className="text-sm font-mono font-medium tabular-nums text-[#F1F5F9] shrink-0">
@@ -578,13 +1211,17 @@ export function RegisterView({
         </div>
 
         {/* Adjustments & Totals Footer */}
-        <div className="border-t border-[#242936] bg-[#0D1015] p-5 space-y-4">
+        <div className="border-t border-white/[0.08] glass-inset p-5 space-y-4">
           {/* Discount & Tax Controls */}
           <div className="flex items-center justify-between gap-2 text-xs">
             <button
               type="button"
               onClick={() => setShowDiscountEditor((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-[#94A3B8] hover:text-amber-400 transition-colors cursor-pointer whitespace-nowrap"
+              className={`inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                totals.discountCents > 0
+                  ? 'text-sage-400 font-medium'
+                  : 'text-[#94A3B8] hover:text-sage-300'
+              }`}
             >
               <Tag className="w-3.5 h-3.5" />
               {totals.discountCents > 0
@@ -596,7 +1233,7 @@ export function RegisterView({
               type="button"
               onClick={() => setTaxExempt((v) => !v)}
               className={`transition-colors cursor-pointer whitespace-nowrap ${
-                taxExempt ? 'text-amber-400 font-medium' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                taxExempt ? 'text-terracotta-300 font-medium' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
               {taxExempt ? 'Tax-Exempt Applied' : `Tax (${store.taxRatePercent}%)`}
@@ -604,7 +1241,7 @@ export function RegisterView({
           </div>
 
           {showDiscountEditor && (
-            <div className="p-3 rounded-lg bg-[#11141A] border border-[#242936] space-y-2.5">
+            <div className="p-3 rounded-lg glass-surface border space-y-2.5">
               <div className="grid grid-cols-3 gap-1.5">
                 {(['none', 'percent', 'fixed'] as DiscountType[]).map((dt) => (
                   <button
@@ -616,7 +1253,7 @@ export function RegisterView({
                     }}
                     className={`py-1.5 rounded text-xs font-medium capitalize cursor-pointer ${
                       discountType === dt
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
+                        ? 'bg-sage-500 text-slate-950 font-semibold'
                         : 'bg-[#090B0E] text-[#94A3B8] border border-[#242936]'
                     }`}
                   >
@@ -633,7 +1270,7 @@ export function RegisterView({
                     value={discountRaw}
                     onChange={(e) => setDiscountRaw(e.target.value)}
                     placeholder={discountType === 'percent' ? 'e.g. 15' : 'e.g. 10.00'}
-                    className="flex-1 px-3 py-1.5 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                    className="flex-1 px-3 py-1.5 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-sage-500"
                   />
                   {discountType === 'percent' && (
                     <div className="flex gap-1">
@@ -642,7 +1279,7 @@ export function RegisterView({
                           key={pct}
                           type="button"
                           onClick={() => setDiscountRaw(String(pct))}
-                          className="px-2 py-1.5 rounded bg-[#171B23] border border-[#242936] text-[11px] font-mono text-[#CBD5E1] hover:border-amber-500/60 cursor-pointer"
+                          className="px-2 py-1.5 rounded bg-[#171B23] border border-[#242936] text-[11px] font-mono text-[#CBD5E1] hover:border-sage-500/60 cursor-pointer"
                         >
                           {pct}%
                         </button>
@@ -670,7 +1307,7 @@ export function RegisterView({
                   onClick={() => setTipPercentPreset(preset)}
                   className={`py-1.5 rounded text-xs font-mono transition-colors cursor-pointer whitespace-nowrap ${
                     tipPercentPreset === preset
-                      ? 'bg-[#242936] text-amber-400 border border-amber-500/50'
+                      ? 'bg-[#242936] text-sage-300 border border-sage-500/50'
                       : 'bg-[#11141A] border border-[#242936] text-[#94A3B8] hover:text-[#F1F5F9]'
                   }`}
                 >
@@ -686,7 +1323,7 @@ export function RegisterView({
                 value={customTipRaw}
                 onChange={(e) => setCustomTipRaw(e.target.value)}
                 placeholder={`Custom tip (${store.currencySymbol})`}
-                className="w-full px-3 py-1.5 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                className="w-full px-3 py-1.5 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-sage-500"
               />
             )}
           </div>
@@ -700,7 +1337,7 @@ export function RegisterView({
               </span>
             </div>
             {totals.discountCents > 0 && (
-              <div className="flex justify-between text-emerald-400">
+              <div className="flex justify-between text-sage-400">
                 <span>Discount</span>
                 <span className="font-mono tabular-nums">
                   -{formatCents(totals.discountCents, store.currencySymbol)}
@@ -738,11 +1375,79 @@ export function RegisterView({
         <ModifierModal
           product={modifierProduct}
           currencySymbol={store.currencySymbol}
-          onClose={() => setModifierProduct(null)}
-          onConfirm={(mods, note, qty) => {
-            addItemToCart(modifierProduct, mods, note, qty);
+          isOnline={isOnline}
+          onClose={() => {
             setModifierProduct(null);
+            setEditingModifierCartKey(null);
           }}
+          onConfirm={(mods, note, qty) => {
+            const newCartKey = addItemToCart(
+              modifierProduct,
+              mods,
+              note,
+              qty,
+              editingModifierCartKey,
+            );
+            if (editingModifierCartKey) {
+              setScanBanner((prev) =>
+                prev && prev.kind === 'matched' ? { ...prev, cartKey: newCartKey } : prev,
+              );
+            }
+            setModifierProduct(null);
+            setEditingModifierCartKey(null);
+          }}
+        />
+      )}
+
+      {showCameraScanner && (
+        <CameraScannerModal
+          title="Camera Scanner"
+          mode="floating"
+          allowContinuous
+          defaultContinuous
+          currencySymbol={store.currencySymbol}
+          liveScanResult={scanBanner}
+          onEditModifiers={(product, cartKey) => {
+            setEditingModifierCartKey(cartKey);
+            setModifierProduct(product);
+          }}
+          onQuickCreate={
+            canManageCatalog
+              ? (code) => {
+                  setShowCameraScanner(false);
+                  setQuickCreateBarcode(code);
+                }
+              : undefined
+          }
+          onScan={handleBarcodeScan}
+          onClose={() => setShowCameraScanner(false)}
+        />
+      )}
+
+      {canManageCatalog && quickCreateBarcode !== null && (
+        <ProductEditorModal
+          storeId={store.id}
+          currencySymbol={store.currencySymbol}
+          defaultLowStock={store.lowStockDefault}
+          product={null}
+          initialBarcode={quickCreateBarcode}
+          onSaved={(created) => {
+            if (created.active) {
+              const defaultMods = getDefaultModifiers(created);
+              const cartKey = addItemToCart(created, defaultMods, '', 1);
+              if (!scannerMuted) playScanBeep('success');
+              setScanBanner({
+                kind: 'matched',
+                code: created.barcode || created.sku,
+                product: created,
+                cartKey,
+                hasModifiers: created.modifierGroups.length > 0,
+              });
+            } else {
+              setScanBanner(null);
+            }
+          }}
+          onClose={() => setQuickCreateBarcode(null)}
         />
       )}
 

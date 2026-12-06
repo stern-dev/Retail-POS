@@ -1,6 +1,6 @@
 {
   "name": "Counterline POS",
   "description": "High-contrast dark-mode retail Point of Sale terminal with inventory tracking, item modifiers, shift reconciliation, and sales analytics.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera", "microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

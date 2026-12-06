@@ -3,6 +3,7 @@ import { Edit2, Plus, Search, Trash2 } from 'lucide-react';
 import { Product, Store } from '../types/pos';
 import { formatCents } from '../lib/format';
 import { adjustProductStock, deleteProduct } from '../services/posService';
+import { getCategoryAccentStyle } from '../lib/themeAccents';
 import { ProductEditorModal } from './ProductEditorModal';
 
 interface InventoryViewProps {
@@ -47,6 +48,7 @@ export function InventoryView({ store, products }: InventoryViewProps) {
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
+        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
         p.category.toLowerCase().includes(q)
       );
     });
@@ -83,25 +85,25 @@ export function InventoryView({ store, products }: InventoryViewProps) {
 
       {/* 4-column KPI strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-xl bg-[#11141A] border border-[#242936]">
+        <div className="p-4 rounded-xl glass-panel border">
           <p className="text-xs text-[#94A3B8]">Total SKUs</p>
           <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
             {stats.totalSkus}
           </p>
         </div>
-        <div className="p-4 rounded-xl bg-[#11141A] border border-[#242936]">
+        <div className="p-4 rounded-xl glass-panel border">
           <p className="text-xs text-[#94A3B8]">Tracked Units On Hand</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
+          <p className="text-2xl font-mono font-semibold tabular-nums text-sage-400 mt-1">
             {stats.totalUnits}
           </p>
         </div>
-        <div className="p-4 rounded-xl bg-[#11141A] border border-[#242936]">
+        <div className="p-4 rounded-xl glass-panel border">
           <p className="text-xs text-[#94A3B8]">Low Stock Alerts</p>
           <p className="text-2xl font-mono font-semibold tabular-nums text-amber-400 mt-1">
             {stats.lowCount}
           </p>
         </div>
-        <div className="p-4 rounded-xl bg-[#11141A] border border-[#242936]">
+        <div className="p-4 rounded-xl glass-panel border">
           <p className="text-xs text-[#94A3B8]">Out of Stock</p>
           <p className="text-2xl font-mono font-semibold tabular-nums text-red-400 mt-1">
             {stats.outCount}
@@ -117,12 +119,12 @@ export function InventoryView({ store, products }: InventoryViewProps) {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by SKU, product name, or category..."
-            className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#11141A] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+            placeholder="Filter by SKU, barcode, name, or category..."
+            className="w-full pl-10 pr-4 py-2 rounded-lg glass-panel border text-sm text-[#F1F5F9] focus:outline-none focus:border-sage-500"
           />
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#11141A] border border-[#242936] overflow-x-auto">
+        <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border overflow-x-auto">
           {(
             [
               { id: 'all', label: 'All Items' },
@@ -137,7 +139,7 @@ export function InventoryView({ store, products }: InventoryViewProps) {
               onClick={() => setFilter(tab.id)}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 filter === tab.id
-                  ? 'bg-[#242936] text-amber-400'
+                  ? 'bg-[#242936] text-sage-300'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
@@ -148,11 +150,11 @@ export function InventoryView({ store, products }: InventoryViewProps) {
       </div>
 
       {/* Inventory Table */}
-      <div className="bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden">
+      <div className="glass-panel border rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#242936] text-xs font-medium text-[#94A3B8] bg-[#0D1015]">
+              <tr className="border-b border-white/[0.08] text-xs font-medium text-[#94A3B8] glass-inset">
                 <th className="py-3 px-4">SKU</th>
                 <th className="py-3 px-4">Product</th>
                 <th className="py-3 px-4">Category</th>
@@ -176,11 +178,15 @@ export function InventoryView({ store, products }: InventoryViewProps) {
                     product.trackInventory &&
                     product.stockQty > 0 &&
                     product.stockQty <= product.lowStockThreshold;
+                  const catAccent = getCategoryAccentStyle(product.category);
 
                   return (
                     <tr key={product.id} className="hover:bg-[#171B23]/60 transition-colors">
                       <td className="py-3 px-4 font-mono text-xs text-[#94A3B8] whitespace-nowrap">
-                        {product.sku}
+                        <div>{product.sku}</div>
+                        {product.barcode && (
+                          <div className="text-[11px] text-[#64748B]">{product.barcode}</div>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <p className="font-medium text-[#F1F5F9]">{product.name}</p>
@@ -190,7 +196,7 @@ export function InventoryView({ store, products }: InventoryViewProps) {
                           </p>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-xs text-[#94A3B8] whitespace-nowrap">
+                      <td className={`py-3 px-4 text-xs font-medium whitespace-nowrap ${catAccent.text}`}>
                         {product.category}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-[#F1F5F9] whitespace-nowrap">
@@ -207,13 +213,13 @@ export function InventoryView({ store, products }: InventoryViewProps) {
                         {!product.active ? (
                           <span className="text-[#64748B]">Hidden</span>
                         ) : !product.trackInventory ? (
-                          <span className="text-emerald-400">Available</span>
+                          <span className="text-sage-400">Available</span>
                         ) : isOut ? (
                           <span className="text-red-400 font-medium">Out of Stock</span>
                         ) : isLow ? (
                           <span className="text-amber-400 font-medium">Low Stock</span>
                         ) : (
-                          <span className="text-emerald-400">In Stock</span>
+                          <span className="text-sage-400">In Stock</span>
                         )}
                       </td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
@@ -239,7 +245,7 @@ export function InventoryView({ store, products }: InventoryViewProps) {
                               <button
                                 type="button"
                                 onClick={() => handleAdjust(product, 10)}
-                                className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono text-amber-400 hover:border-amber-500/60 cursor-pointer"
+                                className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono text-sage-300 hover:border-sage-500/60 cursor-pointer"
                                 title="Restock +10"
                               >
                                 +10

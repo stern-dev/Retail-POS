@@ -6,6 +6,7 @@ import { formatCents } from '../lib/format';
 interface ModifierModalProps {
   product: Product;
   currencySymbol: string;
+  isOnline?: boolean;
   onClose: () => void;
   onConfirm: (selectedModifiers: SelectedModifier[], note: string, qty: number) => void;
 }
@@ -13,6 +14,7 @@ interface ModifierModalProps {
 export function ModifierModal({
   product,
   currencySymbol,
+  isOnline = true,
   onClose,
   onConfirm,
 }: ModifierModalProps) {
@@ -50,7 +52,7 @@ export function ModifierModal({
     return product.priceCents + delta;
   }, [product.priceCents, selectedModifiers]);
 
-  const maxQty = product.trackInventory ? Math.max(1, product.stockQty) : 99;
+  const maxQty = isOnline && product.trackInventory ? Math.max(1, product.stockQty) : 99;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -58,12 +60,12 @@ export function ModifierModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 glass-backdrop flex items-center justify-center p-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-lg bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden flex flex-col max-h-[90vh]"
+        className="w-full max-w-lg glass-modal border rounded-xl overflow-hidden flex flex-col max-h-[90vh]"
       >
-        <div className="px-6 py-4 border-b border-[#242936] flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-4">
           <div>
             <p className="text-xs font-mono text-[#64748B]">{product.sku}</p>
             <h2 className="text-lg font-semibold text-[#F1F5F9]">{product.name}</h2>
@@ -71,7 +73,7 @@ export function ModifierModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-[#171B23] transition-colors cursor-pointer"
+            className="p-2 rounded-lg text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-white/10 transition-colors cursor-pointer"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
@@ -105,7 +107,7 @@ export function ModifierModal({
                         className={`px-3 py-2.5 rounded-lg border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                           isSelected
                             ? 'bg-amber-500/15 border-amber-500 text-[#F1F5F9]'
-                            : 'bg-[#090B0E] border-[#242936] text-[#94A3B8] hover:border-[#363E52]'
+                            : 'glass-inset text-[#94A3B8] hover:border-white/20'
                         }`}
                       >
                         <span className="text-xs font-medium truncate">{opt.label}</span>
@@ -132,17 +134,17 @@ export function ModifierModal({
               onChange={(e) => setNote(e.target.value)}
               maxLength={160}
               placeholder="Optional instructions..."
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
             />
           </div>
 
-          <div className="flex items-center justify-between pt-2 border-t border-[#242936]">
+          <div className="flex items-center justify-between pt-2 border-t border-white/10">
             <span className="text-xs font-medium text-[#94A3B8]">Quantity</span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setQty((q) => Math.max(1, q - 1))}
-                className="w-9 h-9 rounded-lg bg-[#171B23] border border-[#242936] text-sm font-medium hover:border-[#363E52] cursor-pointer"
+                className="w-9 h-9 rounded-lg glass-surface border text-sm font-medium hover:border-white/25 cursor-pointer"
               >
                 -
               </button>
@@ -150,7 +152,7 @@ export function ModifierModal({
               <button
                 type="button"
                 onClick={() => setQty((q) => Math.min(maxQty, q + 1))}
-                className="w-9 h-9 rounded-lg bg-[#171B23] border border-[#242936] text-sm font-medium hover:border-[#363E52] cursor-pointer"
+                className="w-9 h-9 rounded-lg glass-surface border text-sm font-medium hover:border-white/25 cursor-pointer"
               >
                 +
               </button>
@@ -158,7 +160,7 @@ export function ModifierModal({
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-[#242936] bg-[#0D1015] flex items-center justify-between gap-4">
+        <div className="px-6 py-4 border-t border-white/10 glass-inset flex items-center justify-between gap-4">
           <div>
             <p className="text-xs text-[#64748B]">Line Total</p>
             <p className="text-lg font-mono font-semibold tabular-nums text-[#F1F5F9]">

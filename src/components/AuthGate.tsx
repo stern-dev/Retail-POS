@@ -20,8 +20,9 @@ export function AuthGate() {
   };
 
   return (
-    <div className="min-h-screen bg-[#090B0E] text-[#F1F5F9] flex items-center justify-center p-6">
-      <div className="w-full max-w-md bg-[#11141A] border border-[#242936] rounded-xl p-8 space-y-6">
+    <div className="relative min-h-screen bg-[#090B0E] text-[#F1F5F9] flex items-center justify-center p-6">
+      <div className="glass-ambient-canvas" aria-hidden="true" />
+      <div className="relative z-10 w-full max-w-md glass-panel border rounded-xl p-8 space-y-6">
         <div className="space-y-2">
           <p className="text-xs font-mono text-amber-400 tracking-wide">Counterline Retail Terminal</p>
           <h1 className="text-2xl font-semibold tracking-tight text-[#F1F5F9]">
@@ -32,7 +33,7 @@ export function AuthGate() {
           </p>
         </div>
 
-        <div className="border-t border-[#242936] pt-6 space-y-4">
+        <div className="border-t border-white/10 pt-6 space-y-4">
           {error && (
             <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
               {error}

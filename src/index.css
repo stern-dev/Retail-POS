@@ -5,16 +5,36 @@
   --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Botanical Sage Green (WCAG AA calibrated on #090B0E & #11141A) */
+  --color-sage-300: #a7c9af;
+  --color-sage-400: #7fa889;
+  --color-sage-500: #5e8a6a;
+  --color-sage-600: #4a7055;
+
+  /* Kiln Warm Terracotta (WCAG AA calibrated, distinct from crimson error states) */
+  --color-terracotta-300: #f0a38e;
+  --color-terracotta-400: #e07a5f;
+  --color-terracotta-500: #d16549;
+  --color-terracotta-600: #b25036;
 }
 
 @layer base {
+  :root {
+    --bg-canvas: #090b0e;
+    --bg-inset: #0d1015;
+    --bg-surface: #11141a;
+    --bg-elevated: #171b23;
+    --border-hairline: #242936;
+  }
+
   html {
     color-scheme: dark;
     font-family: var(--font-sans);
   }
 
   body {
-    background-color: #090b0e;
+    background-color: var(--bg-canvas);
     color: #f1f5f9;
     letter-spacing: 0.005em;
   }
@@ -27,6 +47,67 @@
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  /* Subtle non-distracting triad atmosphere for frosted glass refraction */
+  .glass-ambient-canvas {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    background:
+      radial-gradient(620px circle at 12% 8%, rgba(245, 158, 11, 0.075), transparent 62%),
+      radial-gradient(560px circle at 88% 14%, rgba(94, 138, 106, 0.085), transparent 62%),
+      radial-gradient(640px circle at 54% 92%, rgba(209, 101, 73, 0.07), transparent 64%);
+  }
+
+  .glass-header {
+    background-color: rgba(13, 16, 22, 0.72);
+    backdrop-filter: blur(18px) saturate(145%);
+    -webkit-backdrop-filter: blur(18px) saturate(145%);
+    border-color: rgba(255, 255, 255, 0.09);
+    box-shadow: inset 0 -1px 0 0 rgba(255, 255, 255, 0.03);
+  }
+
+  .glass-panel {
+    background-color: rgba(17, 20, 26, 0.68);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    border-color: rgba(255, 255, 255, 0.09);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.06),
+      0 10px 30px -14px rgba(0, 0, 0, 0.55);
+  }
+
+  .glass-surface {
+    background-color: rgba(23, 27, 35, 0.58);
+    backdrop-filter: blur(12px) saturate(135%);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    border-color: rgba(255, 255, 255, 0.085);
+    box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+  }
+
+  .glass-inset {
+    background-color: rgba(9, 11, 14, 0.48);
+    border-color: rgba(255, 255, 255, 0.075);
+  }
+
+  .glass-modal {
+    background-color: rgba(17, 20, 26, 0.82);
+    backdrop-filter: blur(24px) saturate(155%);
+    -webkit-backdrop-filter: blur(24px) saturate(155%);
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.08),
+      0 24px 60px -15px rgba(0, 0, 0, 0.72);
+  }
+
+  .glass-backdrop {
+    background-color: rgba(5, 7, 10, 0.64);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
 }
 
 /* Custom subtle scrollbars for dark terminal ergonomics */
@@ -59,7 +140,8 @@
     color: #000000 !important;
   }
 
-  .no-print {
+  .no-print,
+  .glass-ambient-canvas {
     display: none !important;
   }
 

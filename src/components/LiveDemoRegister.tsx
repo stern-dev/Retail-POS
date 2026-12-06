@@ -3,6 +3,7 @@ import { Check, Minus, Plus, RotateCcw, Tag, Trash2 } from 'lucide-react';
 import { STARTER_CATALOG } from '../lib/starterCatalog';
 import { computeCartUnitPriceCents, computeTicketTotals, formatCents } from '../lib/format';
 import { CartItem, DiscountType, SelectedModifier } from '../types/pos';
+import { getCategoryAccentStyle } from '../lib/themeAccents';
 import { ProductVisual } from './ProductVisual';
 
 const DEMO_PRODUCTS = STARTER_CATALOG.slice(0, 4).map((p, idx) => ({
@@ -184,9 +185,9 @@ export function LiveDemoRegister() {
   };
 
   return (
-    <div className="bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
+    <div className="glass-panel border rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12">
       {/* Left: Interactive Demo Catalog */}
-      <div className="lg:col-span-7 p-6 space-y-5 border-b lg:border-b-0 lg:border-r border-[#242936]">
+      <div className="lg:col-span-7 p-6 space-y-5 border-b lg:border-b-0 lg:border-r border-white/10">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm font-semibold text-[#F1F5F9]">Interactive Counter Sandbox</p>
@@ -197,7 +198,7 @@ export function LiveDemoRegister() {
           <button
             type="button"
             onClick={handleResetDemo}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#090B0E] border border-[#242936] text-xs text-[#94A3B8] hover:text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg glass-surface border text-xs text-[#94A3B8] hover:text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Reset Demo
@@ -205,42 +206,45 @@ export function LiveDemoRegister() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {DEMO_PRODUCTS.map((product, idx) => (
-            <button
-              key={product.sku}
-              type="button"
-              onClick={() => openProductOptions(idx)}
-              className="group text-left rounded-xl bg-[#0D1015] border border-[#242936] hover:border-amber-500/60 overflow-hidden transition-colors cursor-pointer flex flex-col"
-            >
-              <div className="aspect-[4/3] w-full">
-                <ProductVisual
-                  imageUrl={product.imageUrl}
-                  name={product.name}
-                  category={product.category}
-                  sku={product.sku}
-                  className="w-full h-full"
-                />
-              </div>
-              <div className="p-3.5 space-y-1">
-                <div className="flex items-center gap-1.5 text-[11px] text-[#64748B]">
-                  <span className="font-mono">{product.sku}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{product.category}</span>
+          {DEMO_PRODUCTS.map((product, idx) => {
+            const catAccent = getCategoryAccentStyle(product.category);
+            return (
+              <button
+                key={product.sku}
+                type="button"
+                onClick={() => openProductOptions(idx)}
+                className={`group text-left rounded-xl glass-surface border ${catAccent.hoverBorder} overflow-hidden transition-colors cursor-pointer flex flex-col`}
+              >
+                <div className="aspect-[4/3] w-full">
+                  <ProductVisual
+                    imageUrl={product.imageUrl}
+                    name={product.name}
+                    category={product.category}
+                    sku={product.sku}
+                    className="w-full h-full"
+                  />
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-[#F1F5F9] truncate">{product.name}</span>
-                  <span className="text-sm font-mono font-semibold tabular-nums text-amber-400 shrink-0">
-                    {formatCents(product.priceCents)}
-                  </span>
+                <div className="p-3.5 space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] text-[#64748B]">
+                    <span className="font-mono">{product.sku}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className={catAccent.text}>{product.category}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-[#F1F5F9] truncate">{product.name}</span>
+                    <span className="text-sm font-mono font-semibold tabular-nums text-amber-400 shrink-0">
+                      {formatCents(product.priceCents)}
+                    </span>
+                  </div>
                 </div>
-              </div>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
 
         {/* Inline Modifier Picker when an item is selected */}
         {activeProductIdx !== null && (
-          <div className="p-4 rounded-xl bg-[#171B23] border border-amber-500/50 space-y-3">
+          <div className="p-4 rounded-xl glass-surface border border-amber-500/50 space-y-3">
             <div className="flex items-center justify-between gap-3">
               <p className="text-sm font-semibold text-[#F1F5F9]">
                 Configure {DEMO_PRODUCTS[activeProductIdx].name}
@@ -273,7 +277,7 @@ export function LiveDemoRegister() {
                           className={`px-2.5 py-1.5 rounded text-xs transition-colors cursor-pointer whitespace-nowrap ${
                             active
                               ? 'bg-amber-500 text-slate-950 font-semibold'
-                              : 'bg-[#090B0E] border border-[#242936] text-[#CBD5E1] hover:border-[#363E52]'
+                              : 'glass-inset border text-[#CBD5E1] hover:border-white/25'
                           }`}
                         >
                           {opt.label}
@@ -299,9 +303,9 @@ export function LiveDemoRegister() {
       </div>
 
       {/* Right: Live Demo Ticket & Receipt Preview */}
-      <div className="lg:col-span-5 bg-[#0D1015] flex flex-col justify-between">
+      <div className="lg:col-span-5 glass-inset flex flex-col justify-between">
         <div className="p-6 space-y-4">
-          <div className="flex items-center justify-between border-b border-[#242936] pb-3">
+          <div className="flex items-center justify-between border-b border-white/10 pb-3">
             <span className="text-sm font-semibold text-[#F1F5F9]">Live Order Ticket</span>
             <span className="text-xs font-mono tabular-nums text-[#64748B]">
               {cart.reduce((s, i) => s + i.qty, 0)} items
@@ -334,7 +338,7 @@ export function LiveDemoRegister() {
               Demo ticket is empty. Click a product on the left to ring up an item.
             </div>
           ) : (
-            <div className="space-y-3 max-h-[260px] overflow-y-auto pr-1 divide-y divide-[#242936]/60">
+            <div className="space-y-3 max-h-[260px] overflow-y-auto pr-1 divide-y divide-white/10">
               {cart.map((item) => {
                 const unitPrice = computeCartUnitPriceCents(item);
                 return (
@@ -356,7 +360,7 @@ export function LiveDemoRegister() {
                       <button
                         type="button"
                         onClick={() => updateQty(item.cartKey, -1)}
-                        className="w-7 h-7 rounded bg-[#171B23] border border-[#242936] flex items-center justify-center text-[#CBD5E1] hover:border-[#363E52] cursor-pointer"
+                        className="w-7 h-7 rounded glass-surface border flex items-center justify-center text-[#CBD5E1] hover:border-white/25 cursor-pointer"
                         aria-label="Decrease quantity"
                       >
                         <Minus className="w-3 h-3" />
@@ -367,7 +371,7 @@ export function LiveDemoRegister() {
                       <button
                         type="button"
                         onClick={() => updateQty(item.cartKey, 1)}
-                        className="w-7 h-7 rounded bg-[#171B23] border border-[#242936] flex items-center justify-center text-[#CBD5E1] hover:border-[#363E52] cursor-pointer"
+                        className="w-7 h-7 rounded glass-surface border flex items-center justify-center text-[#CBD5E1] hover:border-white/25 cursor-pointer"
                         aria-label="Increase quantity"
                       >
                         <Plus className="w-3 h-3" />
@@ -388,22 +392,22 @@ export function LiveDemoRegister() {
           )}
         </div>
 
-        <div className="p-6 border-t border-[#242936] bg-[#11141A] space-y-4">
+        <div className="p-6 border-t border-white/10 glass-surface space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => setDiscountEnabled((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap ${
                 discountEnabled
-                  ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-400'
-                  : 'bg-[#090B0E] border-[#242936] text-[#94A3B8] hover:text-[#F1F5F9]'
+                  ? 'bg-sage-500/15 border-sage-500/50 text-sage-300'
+                  : 'glass-inset text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
               <Tag className="w-3.5 h-3.5" />
               {discountEnabled ? '10% VIP Applied' : 'Apply 10% Discount'}
             </button>
 
-            <div className="flex items-center gap-1 p-1 rounded-lg bg-[#090B0E] border border-[#242936]">
+            <div className="flex items-center gap-1 p-1 rounded-lg glass-inset border">
               {[0, 10, 15].map((pct) => (
                 <button
                   key={pct}
@@ -411,7 +415,7 @@ export function LiveDemoRegister() {
                   onClick={() => setTipPercent(pct)}
                   className={`px-2.5 py-1 rounded text-xs font-mono cursor-pointer whitespace-nowrap ${
                     tipPercent === pct
-                      ? 'bg-[#242936] text-amber-400'
+                      ? 'bg-white/15 text-amber-400'
                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                   }`}
                 >
@@ -421,13 +425,13 @@ export function LiveDemoRegister() {
             </div>
           </div>
 
-          <div className="space-y-1 text-xs border-t border-[#242936] pt-3">
+          <div className="space-y-1 text-xs border-t border-white/10 pt-3">
             <div className="flex justify-between text-[#94A3B8]">
               <span>Subtotal</span>
               <span className="font-mono tabular-nums">{formatCents(totals.subtotalCents)}</span>
             </div>
             {totals.discountCents > 0 && (
-              <div className="flex justify-between text-emerald-400">
+              <div className="flex justify-between text-sage-400">
                 <span>Discount (10%)</span>
                 <span className="font-mono tabular-nums">-{formatCents(totals.discountCents)}</span>
               </div>
@@ -461,7 +465,7 @@ export function LiveDemoRegister() {
               type="button"
               disabled={cart.length === 0}
               onClick={() => handleSimulateSale('Cash')}
-              className="py-2.5 px-4 rounded-lg bg-[#171B23] border border-[#242936] hover:border-amber-500/60 disabled:opacity-40 text-[#F1F5F9] font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
+              className="py-2.5 px-4 rounded-lg glass-surface border border-sage-500/40 hover:border-sage-400 disabled:opacity-40 text-sage-300 font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
             >
               Simulate Cash Sale
             </button>

@@ -1,5 +1,38 @@
 import { Timestamp } from 'firebase/firestore';
-import { CartItem, DiscountType, Order } from '../types/pos';
+import { CartItem, DiscountType, Order, Store } from '../types/pos';
+
+export interface ResolvedReceiptBranding {
+  businessName: string;
+  tagline: string;
+  logoUrl: string;
+  address: string;
+  phone: string;
+  email: string;
+  website: string;
+  footerPrimary: string;
+  footerSecondary: string;
+}
+
+export function resolveReceiptBranding(store: Store): ResolvedReceiptBranding {
+  const logoUrl = (store.receiptLogoUrl || '').trim();
+  const showLogo = store.receiptShowLogo ?? Boolean(logoUrl);
+  const showAddress = store.receiptShowAddress ?? true;
+  const showPhone = store.receiptShowPhone ?? true;
+  const showEmail = store.receiptShowEmail ?? true;
+  const showWebsite = store.receiptShowWebsite ?? true;
+
+  return {
+    businessName: (store.receiptBusinessName || '').trim() || store.name || 'My Store',
+    tagline: (store.receiptTagline || '').trim(),
+    logoUrl: showLogo ? logoUrl : '',
+    address: showAddress ? (store.address || '').trim() : '',
+    phone: showPhone ? (store.phone || '').trim() : '',
+    email: showEmail ? (store.receiptEmail || '').trim() : '',
+    website: showWebsite ? (store.receiptWebsite || '').trim() : '',
+    footerPrimary: (store.receiptFooter || '').trim(),
+    footerSecondary: (store.receiptFooterSecondary || '').trim(),
+  };
+}
 
 export function formatCents(cents: number, currencySymbol = '$'): string {
   const negative = cents < 0;
@@ -87,11 +120,16 @@ export function computeTicketTotals(params: {
   };
 }
 
-export function formatPlainTextReceipt(order: Order, storeName: string, storeAddress: string, storePhone: string, currencySymbol: string, footer: string): string {
+export function formatPlainTextReceipt(order: Order, store: Store): string {
+  const branding = resolveReceiptBranding(store);
+  const currencySymbol = store.currencySymbol || '$';
   const lines: string[] = [];
-  lines.push(storeName.toUpperCase());
-  if (storeAddress) lines.push(storeAddress);
-  if (storePhone) lines.push(storePhone);
+  lines.push(branding.businessName.toUpperCase());
+  if (branding.tagline) lines.push(branding.tagline);
+  if (branding.address) lines.push(branding.address);
+  if (branding.phone) lines.push(branding.phone);
+  if (branding.email) lines.push(branding.email);
+  if (branding.website) lines.push(branding.website);
   lines.push('----------------------------------------');
   lines.push(`Receipt: ${order.receiptNumber}`);
   lines.push(`Date:    ${formatTimestamp(order.createdAt)}`);
@@ -126,9 +164,10 @@ export function formatPlainTextReceipt(order: Order, storeName: string, storeAdd
   if (order.orderNote) {
     lines.push(`Note: ${order.orderNote}`);
   }
-  if (footer) {
+  if (branding.footerPrimary || branding.footerSecondary) {
     lines.push('----------------------------------------');
-    lines.push(footer);
+    if (branding.footerPrimary) lines.push(branding.footerPrimary);
+    if (branding.footerSecondary) lines.push(branding.footerSecondary);
   }
   return lines.join('\n');
 }

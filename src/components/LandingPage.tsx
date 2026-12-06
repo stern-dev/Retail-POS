@@ -3,6 +3,7 @@ import { signInWithPopup } from 'firebase/auth';
 import { ArrowRight, ChevronDown, Store } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
 import { LiveDemoRegister } from './LiveDemoRegister';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface LandingPageProps {
   isAuthenticated?: boolean;
@@ -132,9 +133,10 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
   };
 
   return (
-    <div className="min-h-screen bg-[#090B0E] text-[#F1F5F9] flex flex-col">
+    <div className="relative min-h-screen bg-[#090B0E] text-[#F1F5F9] flex flex-col">
+      <div className="glass-ambient-canvas" aria-hidden="true" />
       {/* Strict 3-Zone Top Navigation Contract */}
-      <header className="sticky top-0 z-40 h-16 px-6 lg:px-10 bg-[#090B0E]/95 backdrop-blur-sm border-b border-[#242936] flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-40 h-16 px-6 lg:px-10 glass-header border-b flex items-center justify-between gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
           href="#top"
@@ -173,7 +175,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
       </header>
 
       {authError && (
-        <div className="mx-auto max-w-6xl w-full px-6 pt-4">
+        <div className="relative z-10 mx-auto max-w-6xl w-full px-6 pt-4">
           <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
             {authError}
           </div>
@@ -181,7 +183,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
       )}
 
       {/* Hero Section */}
-      <section id="top" className="max-w-6xl w-full mx-auto px-6 pt-12 pb-16 lg:pt-16 lg:pb-20 space-y-10">
+      <section id="top" className="relative z-10 max-w-6xl w-full mx-auto px-6 pt-12 pb-16 lg:pt-16 lg:pb-20 space-y-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-between space-y-8 py-2">
             <div className="space-y-5">
@@ -208,15 +210,16 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
               </button>
               <a
                 href="#demo"
-                className="px-4 py-3 rounded-lg border border-[#242936] text-sm font-medium text-[#CBD5E1] hover:border-[#363E52] hover:text-[#F1F5F9] transition-colors whitespace-nowrap shrink-0"
+                className="px-4 py-3 rounded-lg glass-surface border text-sm font-medium text-[#CBD5E1] hover:border-white/25 hover:text-[#F1F5F9] transition-colors whitespace-nowrap shrink-0"
               >
                 Try Live Register
               </a>
+              <PWAInstallButton />
             </div>
           </div>
 
           <div className="lg:col-span-6">
-            <div className="h-full min-h-[280px] rounded-xl overflow-hidden border border-[#242936] bg-[#11141A]">
+            <div className="h-full min-h-[280px] rounded-xl overflow-hidden glass-panel border">
               {!heroImageFailed ? (
                 <img
                   src="/src/assets/images/hero_boutique_counter_1796546281395.jpg"
@@ -226,7 +229,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
                   className="w-full h-full lg:h-full object-cover"
                 />
               ) : (
-                <div className="w-full h-full min-h-[280px] flex flex-col justify-between p-8 bg-gradient-to-br from-[#161B24] to-[#0D1015]">
+                <div className="w-full h-full min-h-[280px] flex flex-col justify-between p-8 glass-inset">
                   <Store className="w-8 h-8 text-amber-400" />
                   <div>
                     <p className="text-lg font-semibold text-[#F1F5F9]">Counterline Retail Terminal</p>
@@ -241,17 +244,17 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
         </div>
 
         {/* Full-Width 4-Column Operational Benchmark Row */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 border border-[#242936] rounded-xl bg-[#11141A] divide-y lg:divide-y-0 lg:divide-x divide-[#242936]">
+        <div className="grid grid-cols-2 lg:grid-cols-4 glass-panel border rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-white/10">
           <div className="p-5 space-y-1">
             <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9]">0 sec</p>
             <p className="text-xs text-[#94A3B8]">Proprietary hardware lock-in</p>
           </div>
           <div className="p-5 space-y-1">
-            <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9]">80mm + .txt</p>
+            <p className="text-2xl font-mono font-semibold tabular-nums text-terracotta-400">80mm + .txt</p>
             <p className="text-xs text-[#94A3B8]">Thermal print &amp; digital receipts</p>
           </div>
           <div className="p-5 space-y-1">
-            <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9]">100%</p>
+            <p className="text-2xl font-mono font-semibold tabular-nums text-sage-400">100%</p>
             <p className="text-xs text-[#94A3B8]">Atomic stock &amp; shift sync</p>
           </div>
           <div className="p-5 space-y-1">
@@ -262,7 +265,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
       </section>
 
       {/* Asymmetric Capabilities Bento */}
-      <section id="features" className="max-w-6xl w-full mx-auto px-6 py-16 border-t border-[#242936] space-y-10">
+      <section id="features" className="relative z-10 max-w-6xl w-full mx-auto px-6 py-16 border-t border-white/10 space-y-10">
         <div className="max-w-2xl space-y-2">
           <p className="text-xs font-mono text-amber-400">Counter Architecture</p>
           <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#F1F5F9]">
@@ -274,9 +277,9 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <article className="md:col-span-2 p-7 rounded-xl bg-[#11141A] border border-[#242936] flex flex-col justify-between space-y-6">
+          <article className="md:col-span-2 p-7 rounded-xl glass-panel border flex flex-col justify-between space-y-6">
             <div className="space-y-3">
-              <p className="text-xs font-mono text-[#64748B]">01. Hardware-Free Checkout &amp; Modifiers</p>
+              <p className="text-xs font-mono text-amber-400">01. Hardware-Free Checkout &amp; Modifiers</p>
               <h3 className="text-xl font-semibold text-[#F1F5F9]">
                 One browser register for SKUs, sizing, and gift notes.
               </h3>
@@ -284,7 +287,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
                 Scan or type a SKU and press Enter to add immediately, or open structured variant selectors for size, finish, sleeve hemming, and gift wrap add-ons. Apply percentage or dollar discounts, toggle tax-exempt status, and accept Card, Cash with automatic change due, or Split tender.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] pt-4 border-t border-[#242936]">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] pt-4 border-t border-white/10">
               <span>Instant SKU entry</span>
               <span aria-hidden="true">·</span>
               <span>Integer-cent tax math</span>
@@ -293,9 +296,9 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
             </div>
           </article>
 
-          <article className="md:col-span-1 p-7 rounded-xl bg-[#11141A] border border-[#242936] flex flex-col justify-between space-y-6">
+          <article className="md:col-span-1 p-7 rounded-xl glass-panel border flex flex-col justify-between space-y-6">
             <div className="space-y-3">
-              <p className="text-xs font-mono text-[#64748B]">02. Atomic Inventory</p>
+              <p className="text-xs font-mono text-sage-400">02. Atomic Inventory</p>
               <h3 className="text-xl font-semibold text-[#F1F5F9]">
                 Zero overselling across devices.
               </h3>
@@ -303,14 +306,14 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
                 Every sale verifies live stock and decrements quantities inside one database transaction, while refunds automatically restore units back to shelf counts.
               </p>
             </div>
-            <div className="text-xs text-amber-400 font-mono pt-4 border-t border-[#242936]">
+            <div className="text-xs text-sage-400 font-mono pt-4 border-t border-white/10">
               Low-stock alerts per SKU threshold
             </div>
           </article>
 
-          <article className="md:col-span-1 p-7 rounded-xl bg-[#11141A] border border-[#242936] flex flex-col justify-between space-y-6">
+          <article className="md:col-span-1 p-7 rounded-xl glass-panel border flex flex-col justify-between space-y-6">
             <div className="space-y-3">
-              <p className="text-xs font-mono text-[#64748B]">03. Thermal &amp; Digital Receipts</p>
+              <p className="text-xs font-mono text-terracotta-400">03. Thermal &amp; Digital Receipts</p>
               <h3 className="text-xl font-semibold text-[#F1F5F9]">
                 Print 80mm paper or copy digital slips.
               </h3>
@@ -318,14 +321,14 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
                 Dedicated print styling renders crisp white 80mm thermal receipts from any browser, alongside one-click digital receipt copy and downloadable text logs.
               </p>
             </div>
-            <div className="text-xs text-[#94A3B8] font-mono pt-4 border-t border-[#242936]">
+            <div className="text-xs text-terracotta-300 font-mono pt-4 border-t border-white/10">
               Custom store address &amp; return footer
             </div>
           </article>
 
-          <article className="md:col-span-2 p-7 rounded-xl bg-[#11141A] border border-[#242936] flex flex-col justify-between space-y-6">
+          <article className="md:col-span-2 p-7 rounded-xl glass-panel border flex flex-col justify-between space-y-6">
             <div className="space-y-3">
-              <p className="text-xs font-mono text-[#64748B]">04. Shift Reconciliation &amp; Daily Analytics</p>
+              <p className="text-xs font-mono text-amber-400">04. Shift Reconciliation &amp; Daily Analytics</p>
               <h3 className="text-xl font-semibold text-[#F1F5F9]">
                 Close out the drawer with exact over/short variance.
               </h3>
@@ -333,7 +336,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
                 Open each shift with your starting drawer float, track cash versus card tender in real time, and verify counted cash at closing. Inspect hourly revenue distribution, average basket size, and top-moving SKUs without exporting spreadsheets.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] pt-4 border-t border-[#242936]">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B] pt-4 border-t border-white/10">
               <span>Opening float tracking</span>
               <span aria-hidden="true">·</span>
               <span>Hourly sales histogram</span>
@@ -345,10 +348,10 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
       </section>
 
       {/* Interactive Live Register Sandbox */}
-      <section id="demo" className="max-w-6xl w-full mx-auto px-6 py-16 border-t border-[#242936] space-y-8">
+      <section id="demo" className="relative z-10 max-w-6xl w-full mx-auto px-6 py-16 border-t border-white/10 space-y-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="max-w-2xl space-y-2">
-            <p className="text-xs font-mono text-amber-400">Live Register Preview</p>
+            <p className="text-xs font-mono text-sage-400">Live Register Preview</p>
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#F1F5F9]">
               Ring up a sample boutique order right here.
             </h2>
@@ -360,7 +363,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
             type="button"
             onClick={handleLaunchPos}
             disabled={signingIn}
-            className="px-4 py-2.5 rounded-lg bg-[#11141A] border border-[#242936] hover:border-amber-500/60 text-xs font-semibold text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="px-4 py-2.5 rounded-lg glass-surface border hover:border-amber-500/60 text-xs font-semibold text-[#F1F5F9] transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Open Full POS With Your Catalog
           </button>
@@ -370,22 +373,22 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
       </section>
 
       {/* Pricing Plans & Comparison Matrix */}
-      <section id="pricing" className="max-w-6xl w-full mx-auto px-6 py-16 border-t border-[#242936] space-y-10">
+      <section id="pricing" className="relative z-10 max-w-6xl w-full mx-auto px-6 py-16 border-t border-white/10 space-y-10">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-2">
-            <p className="text-xs font-mono text-amber-400">Transparent Pricing</p>
+            <p className="text-xs font-mono text-terracotta-400">Transparent Pricing</p>
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#F1F5F9]">
               Predictable software pricing with zero per-item markups.
             </h2>
           </div>
 
           {/* Billing Toggle inside Pricing Toolbar */}
-          <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#11141A] border border-[#242936] self-start sm:self-auto">
+          <div className="inline-flex items-center gap-1 p-1 rounded-lg glass-surface border self-start sm:self-auto">
             <button
               type="button"
               onClick={() => setAnnualBilling(false)}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                !annualBilling ? 'bg-[#242936] text-amber-400' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                !annualBilling ? 'bg-white/15 text-amber-400' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
               Monthly
@@ -394,7 +397,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
               type="button"
               onClick={() => setAnnualBilling(true)}
               className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                annualBilling ? 'bg-[#242936] text-amber-400' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                annualBilling ? 'bg-white/15 text-amber-400' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
               Annual (Save 20%)
@@ -408,8 +411,8 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
             return (
               <div
                 key={tier.name}
-                className={`p-7 rounded-xl bg-[#11141A] border flex flex-col justify-between space-y-6 ${
-                  tier.featured ? 'border-amber-500/60' : 'border-[#242936]'
+                className={`p-7 rounded-xl glass-panel border flex flex-col justify-between space-y-6 ${
+                  tier.featured ? 'border-amber-500/60' : ''
                 }`}
               >
                 <div className="space-y-4">
@@ -429,7 +432,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
 
                   <p className="text-xs text-[#94A3B8] leading-relaxed">{tier.summary}</p>
 
-                  <ul className="space-y-2 pt-3 border-t border-[#242936] text-xs text-[#CBD5E1]">
+                  <ul className="space-y-2 pt-3 border-t border-white/10 text-xs text-[#CBD5E1]">
                     {tier.limits.map((line) => (
                       <li key={line} className="flex items-center justify-between gap-2">
                         <span>{line}</span>
@@ -445,7 +448,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
                   className={`w-full py-2.5 px-4 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     tier.featured
                       ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                      : 'bg-[#171B23] border border-[#242936] hover:border-amber-500/60 text-[#F1F5F9]'
+                      : 'glass-surface border hover:border-amber-500/60 text-[#F1F5F9]'
                   }`}
                 >
                   {tier.cta}
@@ -456,18 +459,18 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
         </div>
 
         {/* Concrete Plan Comparison Matrix */}
-        <div className="bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden">
+        <div className="glass-panel border rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-[#242936] bg-[#0D1015] text-[#94A3B8]">
+                <tr className="border-b border-white/10 glass-inset text-[#94A3B8]">
                   <th className="py-3 px-5 font-medium">Capability &amp; Limit</th>
                   <th className="py-3 px-5 font-medium text-right">Starter Counter</th>
                   <th className="py-3 px-5 font-medium text-right text-amber-400">Boutique Pro</th>
                   <th className="py-3 px-5 font-medium text-right">Atelier Flagship</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#242936]">
+              <tbody className="divide-y divide-white/10">
                 {COMPARISON_ROWS.map((row) => (
                   <tr key={row.feature}>
                     <td className="py-3 px-5 font-medium text-[#F1F5F9]">{row.feature}</td>
@@ -489,26 +492,32 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
       </section>
 
       {/* Boutique Stories & FAQ */}
-      <section id="stories" className="max-w-6xl w-full mx-auto px-6 py-16 border-t border-[#242936] space-y-16">
+      <section id="stories" className="relative z-10 max-w-6xl w-full mx-auto px-6 py-16 border-t border-white/10 space-y-16">
         <div className="space-y-8">
           <div className="space-y-2">
-            <p className="text-xs font-mono text-amber-400">Merchant Outcomes</p>
+            <p className="text-xs font-mono text-sage-400">Merchant Outcomes</p>
             <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#F1F5F9]">
               Trusted at independent retail counters.
             </h2>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {TESTIMONIALS.map((story) => (
+            {TESTIMONIALS.map((story, idx) => (
               <blockquote
                 key={story.name}
-                className="p-7 rounded-xl bg-[#11141A] border border-[#242936] flex flex-col justify-between space-y-6"
+                className="p-7 rounded-xl glass-panel border flex flex-col justify-between space-y-6"
               >
                 <p className="text-sm text-[#CBD5E1] leading-relaxed">“{story.quote}”</p>
-                <footer className="pt-4 border-t border-[#242936] space-y-1.5">
+                <footer className="pt-4 border-t border-white/10 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-sm font-semibold text-[#F1F5F9]">{story.name}</span>
-                    <span className="text-xs font-mono text-amber-400">{story.outcome}</span>
+                    <span
+                      className={`text-xs font-mono ${
+                        idx % 2 === 0 ? 'text-sage-400' : 'text-terracotta-300'
+                      }`}
+                    >
+                      {story.outcome}
+                    </span>
                   </div>
                   <p className="text-xs text-[#64748B]">
                     {story.role} · {story.location}
@@ -520,9 +529,9 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
         </div>
 
         {/* FAQ Accordion */}
-        <div id="faq" className="grid grid-cols-1 lg:grid-cols-12 gap-8 pt-6 border-t border-[#242936]">
+        <div id="faq" className="grid grid-cols-1 lg:grid-cols-12 gap-8 pt-6 border-t border-white/10">
           <div className="lg:col-span-4 space-y-2">
-            <p className="text-xs font-mono text-amber-400">Common Questions</p>
+            <p className="text-xs font-mono text-terracotta-400">Common Questions</p>
             <h2 className="text-2xl font-semibold tracking-tight text-[#F1F5F9]">
               Details before you open your drawer.
             </h2>
@@ -531,7 +540,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
             </p>
           </div>
 
-          <div className="lg:col-span-8 divide-y divide-[#242936] border border-[#242936] rounded-xl bg-[#11141A]">
+          <div className="lg:col-span-8 divide-y divide-white/10 glass-panel border rounded-xl">
             {FAQ_ITEMS.map((item, idx) => {
               const isOpen = openFaqIdx === idx;
               return (
@@ -540,7 +549,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
                     type="button"
                     aria-expanded={isOpen}
                     onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
-                    className="w-full px-6 py-4 flex items-center justify-between gap-4 text-left hover:bg-[#171B23]/50 transition-colors cursor-pointer"
+                    className="w-full px-6 py-4 flex items-center justify-between gap-4 text-left hover:bg-white/[0.04] transition-colors cursor-pointer"
                   >
                     <span className="text-sm font-medium text-[#F1F5F9]">{item.q}</span>
                     <ChevronDown
@@ -562,7 +571,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
       </section>
 
       {/* Quiet Footer */}
-      <footer className="mt-auto border-t border-[#242936] bg-[#0D1015]">
+      <footer className="relative z-10 mt-auto border-t glass-header">
         <div className="max-w-6xl w-full mx-auto px-6 py-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6">
           <div className="space-y-1">
             <p className="font-display text-base font-bold text-[#F1F5F9]">Counterline</p>

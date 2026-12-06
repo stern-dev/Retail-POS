@@ -9,9 +9,10 @@ interface OrdersViewProps {
   store: Store;
   orders: Order[];
   activeShift: Shift | null;
+  canRefund?: boolean;
 }
 
-export function OrdersView({ store, orders, activeShift }: OrdersViewProps) {
+export function OrdersView({ store, orders, activeShift, canRefund = true }: OrdersViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -52,7 +53,9 @@ export function OrdersView({ store, orders, activeShift }: OrdersViewProps) {
         <div>
           <h1 className="text-xl font-semibold text-[#F1F5F9]">Orders & Receipts</h1>
           <p className="text-xs text-[#94A3B8] mt-0.5">
-            Inspect completed sales, reprint or copy digital receipts, and issue refunds with automatic stock restoration.
+            {canRefund
+              ? 'Inspect completed sales, reprint or copy digital receipts, and issue refunds with automatic stock restoration.'
+              : 'Inspect completed sales and reprint or copy digital receipts.'}
           </p>
         </div>
       </div>
@@ -71,11 +74,11 @@ export function OrdersView({ store, orders, activeShift }: OrdersViewProps) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search receipt #, item, or order note..."
-            className="w-full pl-10 pr-4 py-2 rounded-lg bg-[#11141A] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+            className="w-full pl-10 pr-4 py-2 rounded-lg glass-panel border text-sm text-[#F1F5F9] focus:outline-none focus:border-terracotta-500"
           />
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#11141A] border border-[#242936]">
+        <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border">
           {(['all', 'completed', 'refunded'] as const).map((status) => (
             <button
               key={status}
@@ -83,7 +86,7 @@ export function OrdersView({ store, orders, activeShift }: OrdersViewProps) {
               onClick={() => setStatusFilter(status)}
               className={`px-3 py-1.5 rounded-md text-xs font-medium capitalize transition-colors cursor-pointer whitespace-nowrap ${
                 statusFilter === status
-                  ? 'bg-[#242936] text-amber-400'
+                  ? 'bg-[#242936] text-terracotta-300'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
@@ -93,11 +96,11 @@ export function OrdersView({ store, orders, activeShift }: OrdersViewProps) {
         </div>
       </div>
 
-      <div className="bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden">
+      <div className="glass-panel border rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#242936] text-xs font-medium text-[#94A3B8] bg-[#0D1015]">
+              <tr className="border-b border-white/[0.08] text-xs font-medium text-[#94A3B8] glass-inset">
                 <th className="py-3 px-4">Receipt</th>
                 <th className="py-3 px-4">Date & Time</th>
                 <th className="py-3 px-4">Items</th>
@@ -138,8 +141,10 @@ export function OrdersView({ store, orders, activeShift }: OrdersViewProps) {
                         {order.paymentMethod}
                       </td>
                       <td className="py-3 px-4 text-xs whitespace-nowrap">
-                        {order.status === 'completed' ? (
-                          <span className="text-emerald-400">Completed</span>
+                        {order.id.startsWith('offline_') ? (
+                          <span className="text-amber-400 font-medium">Pending Sync</span>
+                        ) : order.status === 'completed' ? (
+                          <span className="text-sage-400">Completed</span>
                         ) : (
                           <span className="text-red-400">Refunded</span>
                         )}
@@ -152,13 +157,15 @@ export function OrdersView({ store, orders, activeShift }: OrdersViewProps) {
                           <button
                             type="button"
                             onClick={() => setSelectedOrder(order)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090B0E] border border-[#242936] text-xs text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#090B0E] border border-[#242936] text-xs text-[#F1F5F9] hover:border-terracotta-500/60 cursor-pointer"
                           >
-                            <Receipt className="w-3.5 h-3.5" />
+                            <Receipt className="w-3.5 h-3.5 text-terracotta-400" />
                             Receipt
                           </button>
 
-                          {order.status === 'completed' &&
+                          {canRefund &&
+                            !order.id.startsWith('offline_') &&
+                            order.status === 'completed' &&
                             (confirmRefundId === order.id ? (
                               <div className="inline-flex items-center gap-1">
                                 <button

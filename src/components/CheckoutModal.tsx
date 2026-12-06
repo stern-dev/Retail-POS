@@ -84,12 +84,12 @@ export function CheckoutModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 glass-backdrop flex items-center justify-center p-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden"
+        className="w-full max-w-md glass-modal border rounded-xl overflow-hidden"
       >
-        <div className="px-6 py-4 border-b border-[#242936] flex items-center justify-between">
+        <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between">
           <div>
             <p className="text-xs text-[#94A3B8]">Amount Due</p>
             <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9]">
@@ -99,7 +99,7 @@ export function CheckoutModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-lg text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-[#171B23] cursor-pointer"
+            className="p-2 rounded-lg text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-white/10 cursor-pointer"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
@@ -114,7 +114,7 @@ export function CheckoutModal({
           )}
 
           {/* Tender Method Selector */}
-          <div className="grid grid-cols-3 gap-2 p-1 rounded-lg bg-[#090B0E] border border-[#242936]">
+          <div className="grid grid-cols-3 gap-2 p-1 rounded-lg glass-inset border">
             <button
               type="button"
               onClick={() => setMethod('card')}
@@ -132,7 +132,7 @@ export function CheckoutModal({
               onClick={() => setMethod('cash')}
               className={`flex items-center justify-center gap-1.5 py-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 method === 'cash'
-                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  ? 'bg-sage-500 text-slate-950 font-semibold'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
@@ -144,7 +144,7 @@ export function CheckoutModal({
               onClick={() => setMethod('split')}
               className={`flex items-center justify-center gap-1.5 py-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 method === 'split'
-                  ? 'bg-amber-500 text-slate-950 font-semibold'
+                  ? 'bg-terracotta-500 text-slate-950 font-semibold'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
@@ -154,7 +154,7 @@ export function CheckoutModal({
           </div>
 
           {method === 'card' && (
-            <div className="p-4 rounded-lg bg-[#171B23] border border-[#242936] space-y-1">
+            <div className="p-4 rounded-lg glass-surface border space-y-1">
               <p className="text-sm font-medium text-[#F1F5F9]">Card Terminal Payment</p>
               <p className="text-xs text-[#94A3B8]">
                 Present or tap customer card for{' '}
@@ -178,7 +178,7 @@ export function CheckoutModal({
                   min="0"
                   value={cashInput}
                   onChange={(e) => setCashInput(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-base font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                  className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-base font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-sage-500"
                 />
               </div>
 
@@ -186,7 +186,7 @@ export function CheckoutModal({
                 <button
                   type="button"
                   onClick={() => setCashInput((totalCents / 100).toFixed(2))}
-                  className="px-3 py-1.5 rounded-lg bg-[#171B23] border border-[#242936] text-xs font-mono hover:border-amber-500/60 cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg glass-surface border text-xs font-mono hover:border-sage-500/60 cursor-pointer"
                 >
                   Exact
                 </button>
@@ -195,18 +195,18 @@ export function CheckoutModal({
                     key={amt}
                     type="button"
                     onClick={() => setCashInput((amt / 100).toFixed(2))}
-                    className="px-3 py-1.5 rounded-lg bg-[#171B23] border border-[#242936] text-xs font-mono tabular-nums hover:border-amber-500/60 cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg glass-surface border text-xs font-mono tabular-nums hover:border-sage-500/60 cursor-pointer"
                   >
                     {formatCents(amt, currencySymbol)}
                   </button>
                 ))}
               </div>
 
-              <div className="flex items-center justify-between p-3.5 rounded-lg bg-[#171B23] border border-[#242936]">
+              <div className="flex items-center justify-between p-3.5 rounded-lg glass-surface border">
                 <span className="text-xs font-medium text-[#94A3B8]">Change Due</span>
                 <span
                   className={`text-lg font-mono font-semibold tabular-nums ${
-                    cashTenderedCents >= totalCents ? 'text-emerald-400' : 'text-red-400'
+                    cashTenderedCents >= totalCents ? 'text-sage-400' : 'text-red-400'
                   }`}
                 >
                   {cashTenderedCents >= totalCents
@@ -229,10 +229,10 @@ export function CheckoutModal({
                   min="0.01"
                   value={splitCashInput}
                   onChange={(e) => setSplitCashInput(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-base font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                  className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-base font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-terracotta-500"
                 />
               </div>
-              <div className="flex items-center justify-between p-3.5 rounded-lg bg-[#171B23] border border-[#242936]">
+              <div className="flex items-center justify-between p-3.5 rounded-lg glass-surface border">
                 <span className="text-xs font-medium text-[#94A3B8]">Remaining Card Charge</span>
                 <span className="text-base font-mono font-semibold tabular-nums text-[#F1F5F9]">
                   {formatCents(splitCardCents, currencySymbol)}
@@ -247,11 +247,11 @@ export function CheckoutModal({
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-[#242936] bg-[#0D1015] flex items-center justify-end gap-3">
+        <div className="px-6 py-4 border-t border-white/10 glass-inset flex items-center justify-end gap-3">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2.5 rounded-lg border border-[#242936] text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap"
+            className="px-4 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap"
           >
             Cancel
           </button>

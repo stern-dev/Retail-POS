@@ -33,6 +33,19 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/stores/$(storeId)).data.ownerId == request.auth.uid;
     }
 
+    function isStoreMember(storeId) {
+      return isStoreOwner(storeId)
+        || (isVerifiedUser()
+            && exists(/databases/$(database)/documents/stores/$(storeId)/staff/$(request.auth.uid)));
+    }
+
+    function isStoreManager(storeId) {
+      return isStoreOwner(storeId)
+        || (isVerifiedUser()
+            && exists(/databases/$(database)/documents/stores/$(storeId)/staff/$(request.auth.uid))
+            && get(/databases/$(database)/documents/stores/$(storeId)/staff/$(request.auth.uid)).data.role == 'manager');
+    }
+
     // Validation Blueprint: Store
     function isValidStore(data) {
       return data.keys().hasAll([
@@ -43,6 +56,10 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'ownerId', 'name', 'address', 'phone', 'currencySymbol',
         'taxRatePercent', 'lowStockDefault', 'receiptFooter',
+        'receiptBusinessName', 'receiptTagline', 'receiptLogoUrl',
+        'receiptEmail', 'receiptWebsite', 'receiptFooterSecondary',
+        'receiptShowLogo', 'receiptShowAddress', 'receiptShowPhone',
+        'receiptShowEmail', 'receiptShowWebsite',
         'seededStarterCatalog', 'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && isValidId(data.ownerId)
@@ -53,6 +70,17 @@ service cloud.firestore {
       && (data.taxRatePercent is int || data.taxRatePercent is float) && data.taxRatePercent >= 0 && data.taxRatePercent <= 50
       && data.lowStockDefault is int && data.lowStockDefault >= 0 && data.lowStockDefault <= 10000
       && data.receiptFooter is string && data.receiptFooter.size() <= 200
+      && (!('receiptBusinessName' in data) || (data.receiptBusinessName is string && data.receiptBusinessName.size() <= 80))
+      && (!('receiptTagline' in data) || (data.receiptTagline is string && data.receiptTagline.size() <= 100))
+      && (!('receiptLogoUrl' in data) || (data.receiptLogoUrl is string && data.receiptLogoUrl.size() <= 24000))
+      && (!('receiptEmail' in data) || (data.receiptEmail is string && data.receiptEmail.size() <= 100))
+      && (!('receiptWebsite' in data) || (data.receiptWebsite is string && data.receiptWebsite.size() <= 120))
+      && (!('receiptFooterSecondary' in data) || (data.receiptFooterSecondary is string && data.receiptFooterSecondary.size() <= 160))
+      && (!('receiptShowLogo' in data) || data.receiptShowLogo is bool)
+      && (!('receiptShowAddress' in data) || data.receiptShowAddress is bool)
+      && (!('receiptShowPhone' in data) || data.receiptShowPhone is bool)
+      && (!('receiptShowEmail' in data) || data.receiptShowEmail is bool)
+      && (!('receiptShowWebsite' in data) || data.receiptShowWebsite is bool)
       && data.seededStarterCatalog is bool
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -66,11 +94,12 @@ service cloud.firestore {
         'modifierGroups', 'active', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'sku', 'name', 'category', 'priceCents', 'stockQty',
+        'sku', 'barcode', 'name', 'category', 'priceCents', 'stockQty',
         'lowStockThreshold', 'trackInventory', 'imageUrl',
         'modifierGroups', 'active', 'createdAt', 'updatedAt'
       ])
       && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+      && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64))
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
       && data.category is string && data.category.size() >= 1 && data.category.size() <= 50
       && data.priceCents is int && data.priceCents >= 0 && data.priceCents <= 100000000
@@ -160,9 +189,116 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: StoreStaffMember
+    function isValidStoreStaff(data) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'role', 'inviteId', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'role', 'inviteId', 'createdAt', 'updatedAt'
+      ])
+      && data.uid is string && isValidId(data.uid)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+      && data.role in ['manager', 'cashier']
+      && data.inviteId is string && isValidId(data.inviteId)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: StaffInvite
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll([
+        'storeId', 'storeName', 'ownerId', 'invitedByEmail', 'email',
+        'role', 'status', 'staffUid', 'staffName', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'storeId', 'storeName', 'ownerId', 'invitedByEmail', 'email',
+        'role', 'status', 'staffUid', 'staffName', 'createdAt', 'updatedAt'
+      ])
+      && data.storeId is string && isValidId(data.storeId)
+      && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80
+      && data.ownerId is string && isValidId(data.ownerId)
+      && data.invitedByEmail is string && data.invitedByEmail.size() >= 3 && data.invitedByEmail.size() <= 120
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+      && data.role in ['manager', 'cashier']
+      && data.status in ['pending', 'accepted', 'declined']
+      && (data.staffUid == null || (data.staffUid is string && isValidId(data.staffUid)))
+      && data.staffName is string && data.staffName.size() <= 80
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Staff Invites Collection (Email Invitations & Employee Membership Lookup)
+    match /staffInvites/{inviteId} {
+      allow get: if isVerifiedUser()
+        && isValidId(inviteId)
+        && (
+          existing().ownerId == request.auth.uid
+          || existing().staffUid == request.auth.uid
+          || (request.auth.token.email is string && existing().email == request.auth.token.email.lower())
+        );
+      allow list: if isVerifiedUser()
+        && (
+          existing().ownerId == request.auth.uid
+          || existing().staffUid == request.auth.uid
+          || (request.auth.token.email is string && existing().email == request.auth.token.email.lower())
+        );
+      allow create: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidStaffInvite(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().staffUid == null
+        && incoming().staffName == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isStoreOwner(incoming().storeId);
+      allow update: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isValidStaffInvite(incoming())
+        && incoming().storeId == existing().storeId
+        && incoming().ownerId == existing().ownerId
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isStoreOwner(existing().storeId)
+            && incoming().staffUid == existing().staffUid
+            && incoming().staffName == existing().staffName
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'storeName', 'updatedAt'])
+          )
+          ||
+          (
+            request.auth.token.email is string
+            && existing().email == request.auth.token.email.lower()
+            && existing().status == 'pending'
+            && incoming().role == existing().role
+            && (
+              (
+                incoming().status == 'accepted'
+                && incoming().staffUid == request.auth.uid
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'staffUid', 'staffName', 'updatedAt'])
+                && existsAfter(/databases/$(database)/documents/stores/$(existing().storeId)/staff/$(request.auth.uid))
+              )
+              ||
+              (
+                incoming().status == 'declined'
+                && incoming().staffUid == null
+                && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(inviteId)
+        && isStoreOwner(existing().storeId);
+    }
+
     // Stores Collection
     match /stores/{storeId} {
-      allow get: if isVerifiedUser() && isValidId(storeId) && existing().ownerId == request.auth.uid;
+      allow get: if isValidId(storeId) && isStoreMember(storeId);
       allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
       allow create: if isVerifiedUser()
         && isValidId(storeId)
@@ -173,7 +309,7 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(storeId)
         && isValidStore(incoming())
-        && existing().ownerId == request.auth.uid
+        && isStoreManager(storeId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -181,44 +317,97 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'address', 'phone', 'currencySymbol',
             'taxRatePercent', 'lowStockDefault', 'receiptFooter',
+            'receiptBusinessName', 'receiptTagline', 'receiptLogoUrl',
+            'receiptEmail', 'receiptWebsite', 'receiptFooterSecondary',
+            'receiptShowLogo', 'receiptShowAddress', 'receiptShowPhone',
+            'receiptShowEmail', 'receiptShowWebsite',
             'seededStarterCatalog', 'updatedAt'
           ])
         );
       allow delete: if false;
 
+      // Staff Members Subcollection (Authoritative RBAC Membership)
+      match /staff/{memberUid} {
+        allow get: if isValidId(storeId)
+          && isValidId(memberUid)
+          && (isStoreOwner(storeId) || (isVerifiedUser() && memberUid == request.auth.uid));
+        allow list: if isValidId(storeId) && isStoreOwner(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(memberUid)
+          && isValidStoreStaff(incoming())
+          && incoming().uid == memberUid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isStoreOwner(storeId)
+            || (
+              memberUid == request.auth.uid
+              && request.auth.token.email is string
+              && incoming().email == request.auth.token.email.lower()
+              && exists(/databases/$(database)/documents/staffInvites/$(incoming().inviteId))
+              && get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.storeId == storeId
+              && get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.email == request.auth.token.email.lower()
+              && get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.status == 'pending'
+              && incoming().role == get(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.role
+              && getAfter(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.status == 'accepted'
+              && getAfter(/databases/$(database)/documents/staffInvites/$(incoming().inviteId)).data.staffUid == request.auth.uid
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(memberUid)
+          && isValidStoreStaff(incoming())
+          && isStoreOwner(storeId)
+          && incoming().uid == existing().uid
+          && incoming().email == existing().email
+          && incoming().inviteId == existing().inviteId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt']);
+        allow delete: if isValidId(storeId) && isValidId(memberUid) && isStoreOwner(storeId);
+      }
+
       // Products Subcollection
       match /products/{productId} {
-        allow get: if isValidId(storeId) && isValidId(productId) && isStoreOwner(storeId);
-        allow list: if isValidId(storeId) && isStoreOwner(storeId);
+        allow get: if isValidId(storeId) && isValidId(productId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
         allow create: if isVerifiedUser()
           && isValidId(storeId)
           && isValidId(productId)
           && isValidProduct(incoming())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isStoreOwner(storeId);
+          && isStoreManager(storeId);
         allow update: if isVerifiedUser()
           && isValidId(storeId)
           && isValidId(productId)
           && isValidProduct(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && isStoreOwner(storeId)
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'sku', 'name', 'category', 'priceCents', 'stockQty',
-              'lowStockThreshold', 'trackInventory', 'imageUrl',
-              'modifierGroups', 'active', 'updatedAt'
-            ]) ||
-            incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt'])
+            (
+              isStoreManager(storeId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'sku', 'barcode', 'name', 'category', 'priceCents', 'stockQty',
+                'lowStockThreshold', 'trackInventory', 'imageUrl',
+                'modifierGroups', 'active', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              isStoreMember(storeId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt'])
+              && incoming().stockQty <= existing().stockQty
+            )
           );
-        allow delete: if isValidId(storeId) && isValidId(productId) && isStoreOwner(storeId);
+        allow delete: if isValidId(storeId) && isValidId(productId) && isStoreManager(storeId);
       }
 
       // Orders Subcollection
       match /orders/{orderId} {
-        allow get: if isValidId(storeId) && isValidId(orderId) && isStoreOwner(storeId);
-        allow list: if isValidId(storeId) && isStoreOwner(storeId);
+        allow get: if isValidId(storeId) && isValidId(orderId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
         allow create: if isVerifiedUser()
           && isValidId(storeId)
           && isValidId(orderId)
@@ -227,7 +416,7 @@ service cloud.firestore {
           && incoming().status == 'completed'
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && isStoreOwner(storeId)
+          && isStoreMember(storeId)
           && exists(/databases/$(database)/documents/stores/$(storeId)/shifts/$(incoming().shiftId))
           && get(/databases/$(database)/documents/stores/$(storeId)/shifts/$(incoming().shiftId)).data.status == 'open'
           && getAfter(/databases/$(database)/documents/stores/$(storeId)/shifts/$(incoming().shiftId)).data.updatedAt == request.time;
@@ -242,7 +431,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          && isStoreOwner(storeId)
+          && isStoreManager(storeId)
           && (
             get(/databases/$(database)/documents/stores/$(storeId)/shifts/$(existing().shiftId)).data.status == 'closed'
             || getAfter(/databases/$(database)/documents/stores/$(storeId)/shifts/$(existing().shiftId)).data.updatedAt == request.time
@@ -252,8 +441,8 @@ service cloud.firestore {
 
       // Shifts Subcollection
       match /shifts/{shiftId} {
-        allow get: if isValidId(storeId) && isValidId(shiftId) && isStoreOwner(storeId);
-        allow list: if isValidId(storeId) && isStoreOwner(storeId);
+        allow get: if isValidId(storeId) && isValidId(shiftId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
         allow create: if isVerifiedUser()
           && isValidId(storeId)
           && isValidId(shiftId)
@@ -272,7 +461,7 @@ service cloud.firestore {
           && incoming().expectedCashCents == incoming().openingCashCents
           && incoming().openedAt == request.time
           && incoming().updatedAt == request.time
-          && isStoreOwner(storeId);
+          && isStoreMember(storeId);
         allow update: if isVerifiedUser()
           && isValidId(storeId)
           && isValidId(shiftId)
@@ -282,7 +471,7 @@ service cloud.firestore {
           && incoming().openingCashCents == existing().openingCashCents
           && incoming().openedAt == existing().openedAt
           && incoming().updatedAt == request.time
-          && isStoreOwner(storeId)
+          && isStoreMember(storeId)
           && (
             (
               incoming().status == 'open'

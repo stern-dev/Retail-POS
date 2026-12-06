@@ -48,13 +48,14 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#090B0E] text-[#F1F5F9] flex items-center justify-center p-6">
+    <div className="relative min-h-screen bg-[#090B0E] text-[#F1F5F9] flex items-center justify-center p-6">
+      <div className="glass-ambient-canvas" aria-hidden="true" />
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-xl bg-[#11141A] border border-[#242936] rounded-xl p-8 space-y-6"
+        className="relative z-10 w-full max-w-xl glass-panel border rounded-xl p-8 space-y-6"
       >
         <div className="flex items-start gap-3">
-          <div className="p-2.5 rounded-lg bg-[#171B23] border border-[#242936] text-amber-400">
+          <div className="p-2.5 rounded-lg glass-surface border text-amber-400">
             <StoreIcon className="w-5 h-5" />
           </div>
           <div>
@@ -80,7 +81,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
               onChange={(e) => setName(e.target.value)}
               maxLength={80}
               required
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
               placeholder="e.g. Mercer Goods Boutique"
             />
           </div>
@@ -92,7 +93,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
               value={address}
               onChange={(e) => setAddress(e.target.value)}
               maxLength={160}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
             />
           </div>
 
@@ -103,7 +104,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               maxLength={40}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
             />
           </div>
 
@@ -112,7 +113,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
             <select
               value={currencySymbol}
               onChange={(e) => setCurrencySymbol(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
             >
               <option value="$">$ (USD / CAD / AUD)</option>
               <option value="£">£ (GBP)</option>
@@ -131,7 +132,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
                 max="50"
                 value={taxRate}
                 onChange={(e) => setTaxRate(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-sm font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-sm font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
               />
             </div>
             <div>
@@ -142,7 +143,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
                 max="1000"
                 value={lowStockDefault}
                 onChange={(e) => setLowStockDefault(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-sm font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-sm font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
               />
             </div>
           </div>
@@ -154,7 +155,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
               value={receiptFooter}
               onChange={(e) => setReceiptFooter(e.target.value)}
               maxLength={200}
-              className="w-full px-3.5 py-2.5 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              className="w-full px-3.5 py-2.5 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
             />
           </div>
         </div>
@@ -162,7 +163,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
         <button
           type="button"
           onClick={() => setSeedCatalog((v) => !v)}
-          className="w-full flex items-center justify-between p-3.5 rounded-lg bg-[#171B23] border border-[#242936] text-left hover:border-[#363E52] transition-colors cursor-pointer"
+          className="w-full flex items-center justify-between p-3.5 rounded-lg glass-surface border text-left hover:border-white/20 transition-colors cursor-pointer"
         >
           <div>
             <p className="text-sm font-medium text-[#F1F5F9]">Load curated boutique starter catalog</p>
@@ -174,7 +175,7 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
             className={`w-5 h-5 rounded flex items-center justify-center border shrink-0 ${
               seedCatalog
                 ? 'bg-amber-500 border-amber-500 text-slate-950'
-                : 'border-[#363E52] bg-[#090B0E]'
+                : 'border-white/20 bg-black/30'
             }`}
           >
             {seedCatalog && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
