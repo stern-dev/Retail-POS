@@ -1,0 +1,337 @@
+{
+  "entities": {
+    "Store": {
+      "title": "Store",
+      "description": "Retail boutique store profile, tax defaults, and receipt configuration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the store owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the retail shop or boutique."
+        },
+        "address": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160,
+          "description": "Street address printed on receipts."
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "description": "Store phone number printed on receipts."
+        },
+        "currencySymbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6,
+          "description": "Currency symbol used across the POS terminal."
+        },
+        "taxRatePercent": {
+          "type": "number",
+          "description": "Default sales tax percentage (0 to 50)."
+        },
+        "lowStockDefault": {
+          "type": "integer",
+          "description": "Default low-stock warning threshold for new products."
+        },
+        "receiptFooter": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Custom return policy or thank-you message at bottom of receipts."
+        },
+        "seededStarterCatalog": {
+          "type": "boolean",
+          "description": "Tracks whether the boutique starter catalog has been seeded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "address",
+        "phone",
+        "currencySymbol",
+        "taxRatePercent",
+        "lowStockDefault",
+        "receiptFooter",
+        "seededStarterCatalog",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Retail SKU item with stock tracking and optional variant/add-on modifier groups.",
+      "type": "object",
+      "properties": {
+        "sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Unique SKU or barcode identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Product display title."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50,
+          "description": "Retail department or category name."
+        },
+        "priceCents": {
+          "type": "integer",
+          "description": "Base retail price in integer cents."
+        },
+        "stockQty": {
+          "type": "integer",
+          "description": "Current on-hand inventory quantity."
+        },
+        "lowStockThreshold": {
+          "type": "integer",
+          "description": "Threshold below which low-stock alerts trigger."
+        },
+        "trackInventory": {
+          "type": "boolean",
+          "description": "Whether checkout decrements stockQty."
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Relative asset path or empty string for fallback card."
+        },
+        "modifierGroups": {
+          "type": "array",
+          "description": "Bounded list (max 8) of variant or add-on modifier groups."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the product appears on the active register grid."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sku",
+        "name",
+        "category",
+        "priceCents",
+        "stockQty",
+        "lowStockThreshold",
+        "trackInventory",
+        "imageUrl",
+        "modifierGroups",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Completed or refunded retail point-of-sale transaction.",
+      "type": "object",
+      "properties": {
+        "receiptNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "shiftId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cashierUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cashierName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "refunded"]
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1 to 100) of snapshotted line items."
+        },
+        "subtotalCents": { "type": "integer" },
+        "discountType": {
+          "type": "string",
+          "enum": ["none", "percent", "fixed"]
+        },
+        "discountValue": { "type": "number" },
+        "discountCents": { "type": "integer" },
+        "taxRatePercent": { "type": "number" },
+        "taxCents": { "type": "integer" },
+        "tipCents": { "type": "integer" },
+        "totalCents": { "type": "integer" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["card", "cash", "split"]
+        },
+        "cashTenderedCents": { "type": "integer" },
+        "cardPaidCents": { "type": "integer" },
+        "changeDueCents": { "type": "integer" },
+        "orderNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "receiptNumber",
+        "shiftId",
+        "cashierUid",
+        "cashierName",
+        "status",
+        "items",
+        "subtotalCents",
+        "discountType",
+        "discountValue",
+        "discountCents",
+        "taxRatePercent",
+        "taxCents",
+        "tipCents",
+        "totalCents",
+        "paymentMethod",
+        "cashTenderedCents",
+        "cardPaidCents",
+        "changeDueCents",
+        "orderNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Shift": {
+      "title": "Shift",
+      "description": "Register cash drawer shift with opening float, sales totals, and closing reconciliation.",
+      "type": "object",
+      "properties": {
+        "cashierUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cashierName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "closed"]
+        },
+        "openingCashCents": { "type": "integer" },
+        "cashSalesCents": { "type": "integer" },
+        "cardSalesCents": { "type": "integer" },
+        "refundedCents": { "type": "integer" },
+        "taxCollectedCents": { "type": "integer" },
+        "tipsCollectedCents": { "type": "integer" },
+        "orderCount": { "type": "integer" },
+        "expectedCashCents": { "type": "integer" },
+        "countedCashCents": { "type": "integer" },
+        "varianceCents": { "type": "integer" },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "openedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "closedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "cashierUid",
+        "cashierName",
+        "status",
+        "openingCashCents",
+        "cashSalesCents",
+        "cardSalesCents",
+        "refundedCents",
+        "taxCollectedCents",
+        "tipsCollectedCents",
+        "orderCount",
+        "expectedCashCents",
+        "countedCashCents",
+        "varianceCents",
+        "notes",
+        "openedAt",
+        "closedAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Store profile and POS settings owned by a verified user."
+    },
+    "/stores/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Catalog products and inventory levels for a store."
+    },
+    "/stores/{storeId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "POS transactions and receipt snapshots for a store."
+    },
+    "/stores/{storeId}/shifts/{shiftId}": {
+      "schema": { "$ref": "#/entities/Shift" },
+      "description": "Register cash drawer shifts for a store."
+    }
+  }
+}

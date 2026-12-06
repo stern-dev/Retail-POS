@@ -1,0 +1,416 @@
+import React, { useState } from 'react';
+import { Plus, Trash2, X } from 'lucide-react';
+import { ModifierGroup, Product, SCHEMA_LIMITS } from '../types/pos';
+import { STUDIO_IMAGE_PRESETS } from '../lib/starterCatalog';
+import { parseCurrencyInputToCents } from '../lib/format';
+import { saveProduct } from '../services/posService';
+
+interface ProductEditorModalProps {
+  storeId: string;
+  currencySymbol: string;
+  defaultLowStock: number;
+  product: Product | null;
+  onClose: () => void;
+}
+
+export function ProductEditorModal({
+  storeId,
+  currencySymbol,
+  defaultLowStock,
+  product,
+  onClose,
+}: ProductEditorModalProps) {
+  const [sku, setSku] = useState(product?.sku || '');
+  const [name, setName] = useState(product?.name || '');
+  const [category, setCategory] = useState(product?.category || 'Apparel');
+  const [priceInput, setPriceInput] = useState(
+    product ? (product.priceCents / 100).toFixed(2) : '',
+  );
+  const [stockQty, setStockQty] = useState(String(product?.stockQty ?? 10));
+  const [lowStockThreshold, setLowStockThreshold] = useState(
+    String(product?.lowStockThreshold ?? defaultLowStock),
+  );
+  const [trackInventory, setTrackInventory] = useState(product?.trackInventory ?? true);
+  const [active, setActive] = useState(product?.active ?? true);
+  const [imageUrl, setImageUrl] = useState(product?.imageUrl || '');
+  const [modifierGroups, setModifierGroups] = useState<ModifierGroup[]>(
+    product?.modifierGroups || [],
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const addModifierGroup = () => {
+    if (modifierGroups.length >= SCHEMA_LIMITS.MODIFIER_GROUPS_MAX) return;
+    setModifierGroups((prev) => [
+      ...prev,
+      {
+        id: `grp_${Date.now()}`,
+        name: 'Variant',
+        required: true,
+        options: [{ id: `opt_${Date.now()}`, label: 'Standard', priceDeltaCents: 0 }],
+      },
+    ]);
+  };
+
+  const addOptionToGroup = (groupIdx: number) => {
+    setModifierGroups((prev) =>
+      prev.map((g, idx) =>
+        idx === groupIdx
+          ? {
+              ...g,
+              options: [
+                ...g.options,
+                { id: `opt_${Date.now()}_${g.options.length}`, label: 'New Option', priceDeltaCents: 0 },
+              ],
+            }
+          : g,
+      ),
+    );
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !sku.trim()) {
+      setError('SKU and product name are required.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await saveProduct(storeId, product?.id || null, {
+        sku,
+        name,
+        category,
+        priceCents: parseCurrencyInputToCents(priceInput),
+        stockQty: Math.max(0, Number.parseInt(stockQty, 10) || 0),
+        lowStockThreshold: Math.max(0, Number.parseInt(lowStockThreshold, 10) || 0),
+        trackInventory,
+        imageUrl,
+        modifierGroups,
+        active,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save product.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-2xl bg-[#11141A] border border-[#242936] rounded-xl overflow-hidden flex flex-col max-h-[90vh]"
+      >
+        <div className="px-6 py-4 border-b border-[#242936] flex items-center justify-between">
+          <h2 className="text-base font-semibold text-[#F1F5F9]">
+            {product ? 'Edit Product' : 'New Product'}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-[#171B23] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-5 overflow-y-auto">
+          {error && (
+            <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+              {error}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">SKU / Barcode</label>
+              <input
+                type="text"
+                value={sku}
+                onChange={(e) => setSku(e.target.value)}
+                maxLength={SCHEMA_LIMITS.PRODUCT_SKU_MAX}
+                required
+                placeholder="e.g. APP-0109"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm font-mono text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">Category</label>
+              <input
+                type="text"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                maxLength={SCHEMA_LIMITS.PRODUCT_CATEGORY_MAX}
+                required
+                placeholder="Apparel, Home, Apothecary..."
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">Product Title</label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={SCHEMA_LIMITS.PRODUCT_NAME_MAX}
+                required
+                placeholder="e.g. Raw Selvedge Chore Coat"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
+                Unit Price ({currencySymbol})
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={priceInput}
+                onChange={(e) => setPriceInput(e.target.value)}
+                required
+                placeholder="0.00"
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">Stock Qty</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={stockQty}
+                  onChange={(e) => setStockQty(e.target.value)}
+                  disabled={!trackInventory}
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm font-mono tabular-nums text-[#F1F5F9] disabled:opacity-40 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">Low Alert</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={lowStockThreshold}
+                  onChange={(e) => setLowStockThreshold(e.target.value)}
+                  disabled={!trackInventory}
+                  className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm font-mono tabular-nums text-[#F1F5F9] disabled:opacity-40 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
+                Product Visual Preset
+              </label>
+              <select
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-lg bg-[#090B0E] border border-[#242936] text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              >
+                <option value="">Clean Typographic Tile (No Photo)</option>
+                {STUDIO_IMAGE_PRESETS.map((preset) => (
+                  <option key={preset.url} value={preset.url}>
+                    Studio Photo: {preset.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-6 pt-1">
+            <label className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={trackInventory}
+                onChange={(e) => setTrackInventory(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Track inventory on checkout
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={active}
+                onChange={(e) => setActive(e.target.checked)}
+                className="accent-amber-500"
+              />
+              Show on Register grid
+            </label>
+          </div>
+
+          {/* Modifiers Builder */}
+          <div className="border-t border-[#242936] pt-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-xs font-semibold text-[#F1F5F9]">Variants & Modifiers</h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Add size choices, gift wrap, or monogramming add-ons.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={addModifierGroup}
+                disabled={modifierGroups.length >= SCHEMA_LIMITS.MODIFIER_GROUPS_MAX}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#171B23] border border-[#242936] text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add Group
+              </button>
+            </div>
+
+            {modifierGroups.map((group, gIdx) => (
+              <div
+                key={group.id}
+                className="p-3.5 rounded-lg bg-[#0D1015] border border-[#242936] space-y-3"
+              >
+                <div className="flex items-center gap-3">
+                  <input
+                    type="text"
+                    value={group.name}
+                    onChange={(e) =>
+                      setModifierGroups((prev) =>
+                        prev.map((g, idx) => (idx === gIdx ? { ...g, name: e.target.value } : g)),
+                      )
+                    }
+                    placeholder="Group name (e.g. Size)"
+                    className="flex-1 px-3 py-1.5 rounded bg-[#090B0E] border border-[#242936] text-xs text-[#F1F5F9]"
+                  />
+                  <label className="flex items-center gap-1.5 text-xs text-[#94A3B8] cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={group.required}
+                      onChange={(e) =>
+                        setModifierGroups((prev) =>
+                          prev.map((g, idx) =>
+                            idx === gIdx ? { ...g, required: e.target.checked } : g,
+                          ),
+                        )
+                      }
+                      className="accent-amber-500"
+                    />
+                    Required
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setModifierGroups((prev) => prev.filter((_, idx) => idx !== gIdx))
+                    }
+                    className="p-1.5 text-[#64748B] hover:text-red-400 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {group.options.map((opt, oIdx) => (
+                    <div key={opt.id} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={opt.label}
+                        onChange={(e) =>
+                          setModifierGroups((prev) =>
+                            prev.map((g, idx) =>
+                              idx === gIdx
+                                ? {
+                                    ...g,
+                                    options: g.options.map((o, j) =>
+                                      j === oIdx ? { ...o, label: e.target.value } : o,
+                                    ),
+                                  }
+                                : g,
+                            ),
+                          )
+                        }
+                        placeholder="Option label"
+                        className="flex-1 px-2.5 py-1.5 rounded bg-[#090B0E] border border-[#242936] text-xs text-[#F1F5F9]"
+                      />
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={(opt.priceDeltaCents / 100).toFixed(2)}
+                        onChange={(e) =>
+                          setModifierGroups((prev) =>
+                            prev.map((g, idx) =>
+                              idx === gIdx
+                                ? {
+                                    ...g,
+                                    options: g.options.map((o, j) =>
+                                      j === oIdx
+                                        ? {
+                                            ...o,
+                                            priceDeltaCents: parseCurrencyInputToCents(
+                                              e.target.value,
+                                            ),
+                                          }
+                                        : o,
+                                    ),
+                                  }
+                                : g,
+                            ),
+                          )
+                        }
+                        className="w-24 px-2.5 py-1.5 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono tabular-nums text-[#F1F5F9]"
+                        title="Additional price"
+                      />
+                      {group.options.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setModifierGroups((prev) =>
+                              prev.map((g, idx) =>
+                                idx === gIdx
+                                  ? {
+                                      ...g,
+                                      options: g.options.filter((_, j) => j !== oIdx),
+                                    }
+                                  : g,
+                              ),
+                            )
+                          }
+                          className="p-1 text-[#64748B] hover:text-red-400 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => addOptionToGroup(gIdx)}
+                    className="text-[11px] text-amber-400 hover:text-amber-300 cursor-pointer"
+                  >
+                    + Add Option
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="px-6 py-4 border-t border-[#242936] bg-[#0D1015] flex justify-end gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg border border-[#242936] text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+          >
+            {saving ? 'Saving...' : product ? 'Save Changes' : 'Create Product'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
