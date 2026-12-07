@@ -4,7 +4,8 @@ import { Eye, EyeOff, Image as ImageIcon, LogOut, Trash2, Upload, X } from 'luci
 import { auth } from '../lib/firebase';
 import { Order, SCHEMA_LIMITS, Store, StoreRole } from '../types/pos';
 import { updateStoreSettings } from '../services/posService';
-import { formatPlainTextReceipt } from '../lib/format';
+import { formatCents, formatPlainTextReceipt, parseCurrencyInputToCents } from '../lib/format';
+import { resolveLoyaltyConfig } from '../lib/posMath';
 import { isValidExternalLogoUrl, processReceiptLogoFile } from '../lib/receiptLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThermalReceipt } from './ThermalReceipt';
@@ -19,7 +20,7 @@ interface StoreSettingsModalProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'general' | 'receipt' | 'staff';
+type SettingsTab = 'general' | 'loyalty' | 'receipt' | 'staff';
 type PreviewMode = 'thermal' | 'digital';
 
 function VisibilityToggle({
@@ -85,6 +86,18 @@ export function StoreSettingsModal({
   const [receiptShowPhone, setReceiptShowPhone] = useState(store.receiptShowPhone ?? true);
   const [receiptShowEmail, setReceiptShowEmail] = useState(store.receiptShowEmail ?? true);
   const [receiptShowWebsite, setReceiptShowWebsite] = useState(store.receiptShowWebsite ?? true);
+
+  const initialLoyalty = useMemo(() => resolveLoyaltyConfig(store), [store]);
+  const [loyaltyEnabled, setLoyaltyEnabled] = useState(initialLoyalty.enabled);
+  const [loyaltyPointsPerUnit, setLoyaltyPointsPerUnit] = useState(
+    String(initialLoyalty.pointsPerUnit),
+  );
+  const [loyaltyRedeemPointsBlock, setLoyaltyRedeemPointsBlock] = useState(
+    String(initialLoyalty.redeemPointsBlock),
+  );
+  const [loyaltyRedeemValueInput, setLoyaltyRedeemValueInput] = useState(
+    (initialLoyalty.redeemValueCents / 100).toFixed(2),
+  );
 
   const [logoStatus, setLogoStatus] = useState<string>('');
   const [logoError, setLogoError] = useState<string>('');
@@ -266,6 +279,13 @@ export function StoreSettingsModal({
         receiptShowPhone,
         receiptShowEmail,
         receiptShowWebsite,
+        loyaltyEnabled,
+        loyaltyPointsPerUnit: Math.max(0, Number.parseInt(loyaltyPointsPerUnit, 10) || 0),
+        loyaltyRedeemPointsBlock: Math.max(
+          1,
+          Number.parseInt(loyaltyRedeemPointsBlock, 10) || 100,
+        ),
+        loyaltyRedeemValueCents: parseCurrencyInputToCents(loyaltyRedeemValueInput),
       });
       onClose();
     } catch (err) {
@@ -307,6 +327,19 @@ export function StoreSettingsModal({
                 }`}
               >
                 General
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'loyalty'}
+                onClick={() => setActiveTab('loyalty')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'loyalty'
+                    ? 'bg-sage-500 text-slate-950 font-semibold'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                Loyalty
               </button>
               <button
                 type="button"
@@ -448,6 +481,82 @@ export function StoreSettingsModal({
                 maxLength={SCHEMA_LIMITS.RECEIPT_FOOTER_MAX}
                 className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
               />
+            </div>
+          </div>
+        ) : activeTab === 'loyalty' ? (
+          <div className="p-6 space-y-5">
+            <div className="flex items-center justify-between gap-4 p-4 rounded-xl glass-inset border">
+              <div>
+                <h3 className="text-sm font-semibold text-[#F1F5F9]">Customer Loyalty Program</h3>
+                <p className="text-xs text-[#94A3B8] mt-0.5">
+                  Automatically award points on customer checkouts and let shoppers redeem rewards at the counter.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLoyaltyEnabled((v) => !v)}
+                className={`px-3.5 py-2 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  loyaltyEnabled
+                    ? 'bg-sage-500 text-slate-950 border-sage-400'
+                    : 'glass-surface text-[#94A3B8]'
+                }`}
+              >
+                {loyaltyEnabled ? 'Enabled' : 'Paused'}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
+                  Points Earned per {currencySymbol}1 Spent
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  value={loyaltyPointsPerUnit}
+                  onChange={(e) => setLoyaltyPointsPerUnit(e.target.value)}
+                  disabled={!loyaltyEnabled}
+                  className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm font-mono tabular-nums text-[#F1F5F9] disabled:opacity-50 focus:outline-none focus:border-sage-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
+                  Points per Reward Block
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="100000"
+                  value={loyaltyRedeemPointsBlock}
+                  onChange={(e) => setLoyaltyRedeemPointsBlock(e.target.value)}
+                  disabled={!loyaltyEnabled}
+                  className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm font-mono tabular-nums text-[#F1F5F9] disabled:opacity-50 focus:outline-none focus:border-sage-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
+                  Reward Value ({currencySymbol})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={loyaltyRedeemValueInput}
+                  onChange={(e) => setLoyaltyRedeemValueInput(e.target.value)}
+                  disabled={!loyaltyEnabled}
+                  className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm font-mono tabular-nums text-[#F1F5F9] disabled:opacity-50 focus:outline-none focus:border-sage-500"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 rounded-xl glass-surface border text-xs text-[#CBD5E1] space-y-1">
+              <p className="font-medium text-[#F1F5F9]">Program Summary</p>
+              <p className="text-[#94A3B8]">
+                {loyaltyEnabled
+                  ? `Customers earn ${Math.max(0, Number.parseInt(loyaltyPointsPerUnit, 10) || 0)} pt(s) per ${currencySymbol}1 of post-discount spend and can redeem ${Math.max(1, Number.parseInt(loyaltyRedeemPointsBlock, 10) || 100)} pts for ${formatCents(parseCurrencyInputToCents(loyaltyRedeemValueInput), currencySymbol)} off their ticket.`
+                  : 'Loyalty earning and redemption are paused. Existing customer point balances remain preserved.'}
+              </p>
             </div>
           </div>
         ) : (

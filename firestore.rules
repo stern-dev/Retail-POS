@@ -60,6 +60,7 @@ service cloud.firestore {
         'receiptEmail', 'receiptWebsite', 'receiptFooterSecondary',
         'receiptShowLogo', 'receiptShowAddress', 'receiptShowPhone',
         'receiptShowEmail', 'receiptShowWebsite',
+        'loyaltyEnabled', 'loyaltyPointsPerUnit', 'loyaltyRedeemPointsBlock', 'loyaltyRedeemValueCents',
         'seededStarterCatalog', 'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && isValidId(data.ownerId)
@@ -81,6 +82,10 @@ service cloud.firestore {
       && (!('receiptShowPhone' in data) || data.receiptShowPhone is bool)
       && (!('receiptShowEmail' in data) || data.receiptShowEmail is bool)
       && (!('receiptShowWebsite' in data) || data.receiptShowWebsite is bool)
+      && (!('loyaltyEnabled' in data) || data.loyaltyEnabled is bool)
+      && (!('loyaltyPointsPerUnit' in data) || (data.loyaltyPointsPerUnit is int && data.loyaltyPointsPerUnit >= 0 && data.loyaltyPointsPerUnit <= 100))
+      && (!('loyaltyRedeemPointsBlock' in data) || (data.loyaltyRedeemPointsBlock is int && data.loyaltyRedeemPointsBlock >= 1 && data.loyaltyRedeemPointsBlock <= 100000))
+      && (!('loyaltyRedeemValueCents' in data) || (data.loyaltyRedeemValueCents is int && data.loyaltyRedeemValueCents >= 0 && data.loyaltyRedeemValueCents <= 1000000))
       && data.seededStarterCatalog is bool
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -128,13 +133,15 @@ service cloud.firestore {
         'items', 'subtotalCents', 'discountType', 'discountValue', 'discountCents',
         'taxRatePercent', 'taxCents', 'tipCents', 'totalCents', 'paymentMethod',
         'cashTenderedCents', 'cardPaidCents', 'changeDueCents', 'orderNote',
+        'customerId', 'customerName', 'loyaltyPointsEarned', 'loyaltyPointsRedeemed', 'loyaltyDiscountCents',
+        'refundedCents', 'refundedCashCents', 'refundedCardCents', 'refundEvents',
         'createdAt', 'updatedAt'
       ])
       && data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 40
       && data.shiftId is string && isValidId(data.shiftId)
       && data.cashierUid is string && isValidId(data.cashierUid)
       && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 80
-      && data.status in ['completed', 'refunded']
+      && data.status in ['completed', 'partially_refunded', 'refunded']
       && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
       && data.items[0] is map
       && data.subtotalCents is int && data.subtotalCents >= 0 && data.subtotalCents <= 1000000000
@@ -150,6 +157,15 @@ service cloud.firestore {
       && data.cardPaidCents is int && data.cardPaidCents >= 0 && data.cardPaidCents <= 1000000000
       && data.changeDueCents is int && data.changeDueCents >= 0 && data.changeDueCents <= 1000000000
       && data.orderNote is string && data.orderNote.size() <= 300
+      && (!('customerId' in data) || data.customerId == null || (data.customerId is string && isValidId(data.customerId)))
+      && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 80))
+      && (!('loyaltyPointsEarned' in data) || (data.loyaltyPointsEarned is int && data.loyaltyPointsEarned >= 0 && data.loyaltyPointsEarned <= 10000000))
+      && (!('loyaltyPointsRedeemed' in data) || (data.loyaltyPointsRedeemed is int && data.loyaltyPointsRedeemed >= 0 && data.loyaltyPointsRedeemed <= 10000000))
+      && (!('loyaltyDiscountCents' in data) || (data.loyaltyDiscountCents is int && data.loyaltyDiscountCents >= 0 && data.loyaltyDiscountCents <= 1000000000))
+      && (!('refundedCents' in data) || (data.refundedCents is int && data.refundedCents >= 0 && data.refundedCents <= 1000000000))
+      && (!('refundedCashCents' in data) || (data.refundedCashCents is int && data.refundedCashCents >= 0 && data.refundedCashCents <= 1000000000))
+      && (!('refundedCardCents' in data) || (data.refundedCardCents is int && data.refundedCardCents >= 0 && data.refundedCardCents <= 1000000000))
+      && (!('refundEvents' in data) || (data.refundEvents is list && data.refundEvents.size() <= 30 && (data.refundEvents.size() == 0 || data.refundEvents[0] is map)))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -166,6 +182,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'cashierUid', 'cashierName', 'status', 'openingCashCents',
         'cashSalesCents', 'cardSalesCents', 'refundedCents',
+        'cashRefundedCents', 'paidInCents', 'paidOutCents',
         'taxCollectedCents', 'tipsCollectedCents', 'orderCount',
         'expectedCashCents', 'countedCashCents', 'varianceCents',
         'notes', 'openedAt', 'closedAt', 'updatedAt'
@@ -177,6 +194,9 @@ service cloud.firestore {
       && data.cashSalesCents is int && data.cashSalesCents >= 0 && data.cashSalesCents <= 1000000000
       && data.cardSalesCents is int && data.cardSalesCents >= 0 && data.cardSalesCents <= 1000000000
       && data.refundedCents is int && data.refundedCents >= 0 && data.refundedCents <= 1000000000
+      && (!('cashRefundedCents' in data) || (data.cashRefundedCents is int && data.cashRefundedCents >= 0 && data.cashRefundedCents <= 1000000000))
+      && (!('paidInCents' in data) || (data.paidInCents is int && data.paidInCents >= 0 && data.paidInCents <= 1000000000))
+      && (!('paidOutCents' in data) || (data.paidOutCents is int && data.paidOutCents >= 0 && data.paidOutCents <= 1000000000))
       && data.taxCollectedCents is int && data.taxCollectedCents >= 0 && data.taxCollectedCents <= 1000000000
       && data.tipsCollectedCents is int && data.tipsCollectedCents >= 0 && data.tipsCollectedCents <= 1000000000
       && data.orderCount is int && data.orderCount >= 0 && data.orderCount <= 1000000
@@ -186,6 +206,73 @@ service cloud.firestore {
       && data.notes is string && data.notes.size() <= 300
       && data.openedAt is timestamp
       && (data.closedAt == null || data.closedAt is timestamp)
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ShiftCashEvent
+    function isValidShiftCashEvent(data) {
+      return data.keys().hasAll([
+        'type', 'amountCents', 'reason', 'staffUid', 'staffName', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'type', 'amountCents', 'reason', 'staffUid', 'staffName', 'createdAt'
+      ])
+      && data.type in ['paid_in', 'paid_out']
+      && data.amountCents is int && data.amountCents >= 1 && data.amountCents <= 100000000
+      && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160
+      && data.staffUid is string && isValidId(data.staffUid)
+      && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80
+      && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: Customer
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+        'name', 'phone', 'email', 'notes',
+        'pointsBalance', 'lifetimeSpendCents', 'visitCount',
+        'lastOrderAt', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'phone', 'email', 'notes',
+        'pointsBalance', 'lifetimeSpendCents', 'visitCount',
+        'lastOrderAt', 'createdAt', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+      && data.phone is string && data.phone.size() <= 40
+      && data.email is string && data.email.size() <= 120
+      && data.notes is string && data.notes.size() <= 300
+      && data.pointsBalance is int && data.pointsBalance >= 0 && data.pointsBalance <= 100000000
+      && data.lifetimeSpendCents is int && data.lifetimeSpendCents >= 0 && data.lifetimeSpendCents <= 1000000000
+      && data.visitCount is int && data.visitCount >= 0 && data.visitCount <= 1000000
+      && (data.lastOrderAt == null || data.lastOrderAt is timestamp)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ParkedCart
+    function isValidParkedCart(data) {
+      return data.keys().hasAll([
+        'label', 'cashierUid', 'cashierName', 'items',
+        'discountType', 'discountValue', 'taxExempt', 'orderNote',
+        'customerId', 'customerName', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'label', 'cashierUid', 'cashierName', 'items',
+        'discountType', 'discountValue', 'taxExempt', 'orderNote',
+        'customerId', 'customerName', 'createdAt', 'updatedAt'
+      ])
+      && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+      && data.cashierUid is string && isValidId(data.cashierUid)
+      && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 80
+      && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+      && data.items[0] is map
+      && data.discountType in ['none', 'percent', 'fixed']
+      && (data.discountValue is int || data.discountValue is float) && data.discountValue >= 0 && data.discountValue <= 100000000
+      && data.taxExempt is bool
+      && data.orderNote is string && data.orderNote.size() <= 300
+      && (data.customerId == null || (data.customerId is string && isValidId(data.customerId)))
+      && data.customerName is string && data.customerName.size() <= 80
+      && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
 
@@ -321,6 +408,7 @@ service cloud.firestore {
             'receiptEmail', 'receiptWebsite', 'receiptFooterSecondary',
             'receiptShowLogo', 'receiptShowAddress', 'receiptShowPhone',
             'receiptShowEmail', 'receiptShowWebsite',
+            'loyaltyEnabled', 'loyaltyPointsPerUnit', 'loyaltyRedeemPointsBlock', 'loyaltyRedeemValueCents',
             'seededStarterCatalog', 'updatedAt'
           ])
         );
@@ -404,6 +492,61 @@ service cloud.firestore {
         allow delete: if isValidId(storeId) && isValidId(productId) && isStoreManager(storeId);
       }
 
+      // Customers Subcollection (CRM & Loyalty)
+      match /customers/{customerId} {
+        allow get: if isValidId(storeId) && isValidId(customerId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming())
+          && incoming().pointsBalance == 0
+          && incoming().lifetimeSpendCents == 0
+          && incoming().visitCount == 0
+          && incoming().lastOrderAt == null
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreMember(storeId);
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(customerId)
+          && isValidCustomer(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isStoreMember(storeId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'pointsBalance', 'lifetimeSpendCents', 'visitCount', 'lastOrderAt', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              isStoreManager(storeId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'phone', 'email', 'notes', 'pointsBalance', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(storeId) && isValidId(customerId) && isStoreManager(storeId);
+      }
+
+      // Parked Carts Subcollection (Held Tickets)
+      match /parkedCarts/{cartId} {
+        allow get: if isValidId(storeId) && isValidId(cartId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(cartId)
+          && isValidParkedCart(incoming())
+          && incoming().cashierUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreMember(storeId);
+        allow update: if false;
+        allow delete: if isValidId(storeId) && isValidId(cartId) && isStoreMember(storeId);
+      }
+
       // Orders Subcollection
       match /orders/{orderId} {
         allow get: if isValidId(storeId) && isValidId(orderId) && isStoreMember(storeId);
@@ -414,27 +557,50 @@ service cloud.firestore {
           && isValidOrder(incoming())
           && incoming().cashierUid == request.auth.uid
           && incoming().status == 'completed'
+          && (!('refundedCents' in incoming()) || incoming().refundedCents == 0)
+          && (!('refundedCashCents' in incoming()) || incoming().refundedCashCents == 0)
+          && (!('refundedCardCents' in incoming()) || incoming().refundedCardCents == 0)
+          && (!('refundEvents' in incoming()) || incoming().refundEvents.size() == 0)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && isStoreMember(storeId)
           && exists(/databases/$(database)/documents/stores/$(storeId)/shifts/$(incoming().shiftId))
           && get(/databases/$(database)/documents/stores/$(storeId)/shifts/$(incoming().shiftId)).data.status == 'open'
-          && getAfter(/databases/$(database)/documents/stores/$(storeId)/shifts/$(incoming().shiftId)).data.updatedAt == request.time;
+          && getAfter(/databases/$(database)/documents/stores/$(storeId)/shifts/$(incoming().shiftId)).data.updatedAt == request.time
+          && (
+            !('customerId' in incoming())
+            || incoming().customerId == null
+            || (
+              exists(/databases/$(database)/documents/stores/$(storeId)/customers/$(incoming().customerId))
+              && getAfter(/databases/$(database)/documents/stores/$(storeId)/customers/$(incoming().customerId)).data.updatedAt == request.time
+            )
+          );
         allow update: if isVerifiedUser()
           && isValidId(storeId)
           && isValidId(orderId)
           && isValidOrder(incoming())
-          && existing().status == 'completed'
-          && incoming().status == 'refunded'
-          && incoming().cashierUid == existing().cashierUid
+          && existing().status in ['completed', 'partially_refunded']
+          && incoming().status in ['partially_refunded', 'refunded']
+          && incoming().receiptNumber == existing().receiptNumber
           && incoming().shiftId == existing().shiftId
+          && incoming().cashierUid == existing().cashierUid
+          && incoming().subtotalCents == existing().subtotalCents
+          && incoming().totalCents == existing().totalCents
+          && incoming().paymentMethod == existing().paymentMethod
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && incoming().refundedCents <= existing().totalCents
+          && (!('refundedCents' in existing()) || incoming().refundedCents >= existing().refundedCents)
+          && (!('refundedCashCents' in existing()) || incoming().refundedCashCents >= existing().refundedCashCents)
+          && (!('refundedCardCents' in existing()) || incoming().refundedCardCents >= existing().refundedCardCents)
+          && incoming().refundedCashCents + incoming().refundedCardCents == incoming().refundedCents
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'items', 'refundedCents', 'refundedCashCents', 'refundedCardCents', 'refundEvents', 'updatedAt'
+          ])
           && isStoreManager(storeId)
           && (
             get(/databases/$(database)/documents/stores/$(storeId)/shifts/$(existing().shiftId)).data.status == 'closed'
-            || getAfter(/databases/$(database)/documents/stores/$(storeId)/shifts/$(existing().shiftId)).data.updatedAt == request.time
+            || getAfter(/databases/$(database)/documents/stores/$(existing().shiftId)).data.updatedAt == request.time
           );
         allow delete: if false;
       }
@@ -454,6 +620,9 @@ service cloud.firestore {
           && incoming().cashSalesCents == 0
           && incoming().cardSalesCents == 0
           && incoming().refundedCents == 0
+          && (!('cashRefundedCents' in incoming()) || incoming().cashRefundedCents == 0)
+          && (!('paidInCents' in incoming()) || incoming().paidInCents == 0)
+          && (!('paidOutCents' in incoming()) || incoming().paidOutCents == 0)
           && incoming().taxCollectedCents == 0
           && incoming().tipsCollectedCents == 0
           && incoming().countedCashCents == 0
@@ -478,6 +647,7 @@ service cloud.firestore {
               && incoming().closedAt == null
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'cashSalesCents', 'cardSalesCents', 'refundedCents',
+                'cashRefundedCents', 'paidInCents', 'paidOutCents',
                 'taxCollectedCents', 'tipsCollectedCents', 'orderCount',
                 'expectedCashCents', 'notes', 'updatedAt'
               ])
@@ -492,6 +662,24 @@ service cloud.firestore {
             )
           );
         allow delete: if false;
+
+        // Shift Cash Drawer Events Subcollection (Paid-In / Paid-Out Audit Log)
+        match /cashEvents/{eventId} {
+          allow get: if isValidId(storeId) && isValidId(shiftId) && isValidId(eventId) && isStoreMember(storeId);
+          allow list: if isValidId(storeId) && isValidId(shiftId) && isStoreMember(storeId);
+          allow create: if isVerifiedUser()
+            && isValidId(storeId)
+            && isValidId(shiftId)
+            && isValidId(eventId)
+            && isValidShiftCashEvent(incoming())
+            && incoming().staffUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && isStoreMember(storeId)
+            && exists(/databases/$(database)/documents/stores/$(storeId)/shifts/$(shiftId))
+            && get(/databases/$(database)/documents/stores/$(storeId)/shifts/$(shiftId)).data.status == 'open'
+            && getAfter(/databases/$(database)/documents/stores/$(storeId)/shifts/$(shiftId)).data.updatedAt == request.time;
+          allow update, delete: if false;
+        }
       }
     }
   }

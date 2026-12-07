@@ -21,10 +21,25 @@ export const SCHEMA_LIMITS = {
   MODIFIER_GROUPS_MAX: 8,
   ORDER_NOTE_MAX: 300,
   ORDER_ITEMS_MAX: 100,
+  REFUND_EVENTS_MAX: 30,
+  REFUND_REASON_MAX: 160,
   SHIFT_NOTES_MAX: 300,
   CASHIER_NAME_MAX: 80,
   STAFF_EMAIL_MAX: 120,
   STAFF_NAME_MAX: 80,
+  CUSTOMER_NAME_MAX: 80,
+  CUSTOMER_PHONE_MAX: 40,
+  CUSTOMER_EMAIL_MAX: 120,
+  CUSTOMER_NOTES_MAX: 300,
+  PARKED_LABEL_MAX: 80,
+  CASH_EVENT_REASON_MAX: 160,
+} as const;
+
+export const DEFAULT_LOYALTY_CONFIG = {
+  enabled: true,
+  pointsPerUnit: 1,
+  redeemPointsBlock: 100,
+  redeemValueCents: 500,
 } as const;
 
 export interface ModifierOption {
@@ -61,6 +76,10 @@ export interface Store {
   receiptShowPhone?: boolean;
   receiptShowEmail?: boolean;
   receiptShowWebsite?: boolean;
+  loyaltyEnabled?: boolean;
+  loyaltyPointsPerUnit?: number;
+  loyaltyRedeemPointsBlock?: number;
+  loyaltyRedeemValueCents?: number;
   seededStarterCatalog: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -104,7 +123,7 @@ export interface CartItem {
 
 export type DiscountType = 'none' | 'percent' | 'fixed';
 export type PaymentMethod = 'card' | 'cash' | 'split';
-export type OrderStatus = 'completed' | 'refunded';
+export type OrderStatus = 'completed' | 'partially_refunded' | 'refunded';
 export type ShiftStatus = 'open' | 'closed';
 
 export interface OrderItem {
@@ -112,10 +131,33 @@ export interface OrderItem {
   sku: string;
   name: string;
   qty: number;
+  returnedQty?: number;
   unitPriceCents: number;
   selectedModifiers: SelectedModifier[];
   note: string;
   lineTotalCents: number;
+}
+
+export interface RefundEventItem {
+  productId: string;
+  sku: string;
+  name: string;
+  qty: number;
+  refundLineCents: number;
+}
+
+export interface RefundEvent {
+  id: string;
+  createdAtMs: number;
+  staffUid: string;
+  staffName: string;
+  reason: string;
+  restocked: boolean;
+  refundedCents: number;
+  refundedCashCents: number;
+  refundedCardCents: number;
+  pointsClawedBack: number;
+  items: RefundEventItem[];
 }
 
 export interface Order {
@@ -139,6 +181,15 @@ export interface Order {
   cardPaidCents: number;
   changeDueCents: number;
   orderNote: string;
+  customerId?: string | null;
+  customerName?: string;
+  loyaltyPointsEarned?: number;
+  loyaltyPointsRedeemed?: number;
+  loyaltyDiscountCents?: number;
+  refundedCents?: number;
+  refundedCashCents?: number;
+  refundedCardCents?: number;
+  refundEvents?: RefundEvent[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -152,6 +203,9 @@ export interface Shift {
   cashSalesCents: number;
   cardSalesCents: number;
   refundedCents: number;
+  cashRefundedCents?: number;
+  paidInCents?: number;
+  paidOutCents?: number;
   taxCollectedCents: number;
   tipsCollectedCents: number;
   orderCount: number;
@@ -161,6 +215,48 @@ export interface Shift {
   notes: string;
   openedAt?: Timestamp | null;
   closedAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type CashEventType = 'paid_in' | 'paid_out';
+
+export interface ShiftCashEvent {
+  id: string;
+  type: CashEventType;
+  amountCents: number;
+  reason: string;
+  staffUid: string;
+  staffName: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  notes: string;
+  pointsBalance: number;
+  lifetimeSpendCents: number;
+  visitCount: number;
+  lastOrderAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ParkedCart {
+  id: string;
+  label: string;
+  cashierUid: string;
+  cashierName: string;
+  items: CartItem[];
+  discountType: DiscountType;
+  discountValue: number;
+  taxExempt: boolean;
+  orderNote: string;
+  customerId: string | null;
+  customerName: string;
+  createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
 
@@ -193,4 +289,4 @@ export interface StaffInvite {
   updatedAt?: Timestamp | null;
 }
 
-export type WorkspaceTab = 'register' | 'inventory' | 'orders' | 'analytics';
+export type WorkspaceTab = 'register' | 'inventory' | 'orders' | 'customers' | 'analytics';

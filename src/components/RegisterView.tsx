@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Award,
   CheckCircle2,
+  Clock,
   Mic,
   MicOff,
   Minus,
+  PauseCircle,
   Plus,
   ScanBarcode,
   Search,
@@ -12,16 +15,21 @@ import {
   StickyNote,
   Tag,
   Trash2,
+  UserPlus,
+  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import {
   CartItem,
+  Customer,
   DiscountType,
   Order,
+  ParkedCart,
   PaymentMethod,
   Product,
+  SCHEMA_LIMITS,
   SelectedModifier,
   Shift,
   Store,
@@ -33,6 +41,12 @@ import {
   generateReceiptNumber,
   parseCurrencyInputToCents,
 } from '../lib/format';
+import {
+  computeLoyaltyPointsEarned,
+  computeLoyaltyRedemption,
+  computeMaxRedeemableLoyaltyBlocks,
+  resolveLoyaltyConfig,
+} from '../lib/posMath';
 import { QueuedOfflineOrder } from '../lib/offlineQueue';
 import { loadScannerMuted, playScanBeep, saveScannerMuted } from '../lib/scannerAudio';
 import {
@@ -46,7 +60,9 @@ import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
 import {
   CheckoutPayload,
   completeCheckoutTransaction,
+  deleteParkedCart,
   isOfflineNetworkError,
+  parkRegisterCart,
   seedStarterCatalog,
 } from '../services/posService';
 import { ProductVisual } from './ProductVisual';
@@ -56,11 +72,15 @@ import { ReceiptModal } from './ReceiptModal';
 import { CameraScannerModal, ScanBannerState } from './CameraScannerModal';
 import { ProductEditorModal } from './ProductEditorModal';
 import { VoiceCommandBar, VoiceFeedbackState } from './VoiceCommandBar';
+import { CustomerPickerModal } from './CustomerPickerModal';
+import { ParkedCartsModal } from './ParkedCartsModal';
 import { getCategoryAccentStyle } from '../lib/themeAccents';
 
 interface RegisterViewProps {
   store: Store;
   products: Product[];
+  customers: Customer[];
+  parkedCarts: ParkedCart[];
   activeShift: Shift | null;
   cashierUid: string;
   cashierName: string;
@@ -89,6 +109,8 @@ function getDefaultModifiers(product: Product): SelectedModifier[] {
 export function RegisterView({
   store,
   products,
+  customers,
+  parkedCarts,
   activeShift,
   cashierUid,
   cashierName,
@@ -110,6 +132,15 @@ export function RegisterView({
   const [orderNote, setOrderNote] = useState('');
   const [showOrderNote, setShowOrderNote] = useState(false);
 
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [redeemBlocks, setRedeemBlocks] = useState(0);
+  const [showCustomerPicker, setShowCustomerPicker] = useState(false);
+  const [showParkedCarts, setShowParkedCarts] = useState(false);
+  const [showParkPrompt, setShowParkPrompt] = useState(false);
+  const [parkLabelInput, setParkLabelInput] = useState('');
+  const [parkingSubmitting, setParkingSubmitting] = useState(false);
+  const [parkError, setParkError] = useState<string | null>(null);
+
   const [modifierProduct, setModifierProduct] = useState<Product | null>(null);
   const [editingModifierCartKey, setEditingModifierCartKey] = useState<string | null>(null);
   const [showCameraScanner, setShowCameraScanner] = useState(false);
@@ -130,6 +161,12 @@ export function RegisterView({
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<Order | null>(null);
   const [seeding, setSeeding] = useState(false);
+
+  const selectedCustomer = useMemo(
+    () => (selectedCustomerId ? customers.find((c) => c.id === selectedCustomerId) || null : null),
+    [customers, selectedCustomerId],
+  );
+  const loyaltyConfig = useMemo(() => resolveLoyaltyConfig(store), [store]);
 
   const activeProducts = useMemo(() => products.filter((p) => p.active), [products]);
 
@@ -181,17 +218,65 @@ export function RegisterView({
     return parseCurrencyInputToCents(discountRaw);
   }, [discountType, discountRaw]);
 
+  const basePreTipTotals = useMemo(
+    () =>
+      computeTicketTotals({
+        items: cart,
+        discountType,
+        discountValue,
+        loyaltyDiscountCents: 0,
+        taxRatePercent: store.taxRatePercent,
+        taxExempt,
+        tipCents: 0,
+      }),
+    [cart, discountType, discountValue, store.taxRatePercent, taxExempt],
+  );
+
+  const redeemableSubtotalCents = Math.max(
+    0,
+    basePreTipTotals.subtotalCents - basePreTipTotals.manualDiscountCents,
+  );
+
+  const maxRedeemBlocks = useMemo(() => {
+    if (!selectedCustomer || !isOnline || !loyaltyConfig.enabled) return 0;
+    return computeMaxRedeemableLoyaltyBlocks({
+      customerPointsBalance: selectedCustomer.pointsBalance,
+      redeemableSubtotalCents,
+      config: loyaltyConfig,
+    });
+  }, [selectedCustomer, isOnline, loyaltyConfig, redeemableSubtotalCents]);
+
+  const loyaltyRedemption = useMemo(() => {
+    if (!selectedCustomer || !isOnline || !loyaltyConfig.enabled) {
+      return { blocksApplied: 0, pointsToRedeem: 0, discountCents: 0 };
+    }
+    return computeLoyaltyRedemption({
+      customerPointsBalance: selectedCustomer.pointsBalance,
+      redeemableSubtotalCents,
+      requestedBlocks: redeemBlocks,
+      config: loyaltyConfig,
+    });
+  }, [selectedCustomer, isOnline, loyaltyConfig, redeemableSubtotalCents, redeemBlocks]);
+
   const preTipTotals = useMemo(
     () =>
       computeTicketTotals({
         items: cart,
         discountType,
         discountValue,
+        loyaltyDiscountCents: loyaltyRedemption.discountCents,
         taxRatePercent: store.taxRatePercent,
         taxExempt,
         tipCents: 0,
       }),
-    [cart, discountType, discountValue, store.taxRatePercent, taxExempt],
+    [
+      cart,
+      discountType,
+      discountValue,
+      loyaltyRedemption.discountCents,
+      store.taxRatePercent,
+      taxExempt,
+    ],
   );
 
   const tipCents = useMemo(() => {
@@ -208,12 +293,29 @@ export function RegisterView({
         items: cart,
         discountType,
         discountValue,
+        loyaltyDiscountCents: loyaltyRedemption.discountCents,
         taxRatePercent: store.taxRatePercent,
         taxExempt,
         tipCents,
       }),
-    [cart, discountType, discountValue, store.taxRatePercent, taxExempt, tipCents],
+    [
+      cart,
+      discountType,
+      discountValue,
+      loyaltyRedemption.discountCents,
+      store.taxRatePercent,
+      taxExempt,
+      tipCents,
+    ],
   );
+
+  const loyaltyPointsEarned = useMemo(() => {
+    if (!selectedCustomer || !loyaltyConfig.enabled || cart.length === 0) return 0;
+    return computeLoyaltyPointsEarned({
+      netTaxableSalesCents: totals.taxableBase,
+      config: loyaltyConfig,
+    });
+  }, [selectedCustomer, loyaltyConfig, cart.length, totals.taxableBase]);
 
   const addItemToCart = useCallback(
     (
@@ -331,6 +433,9 @@ export function RegisterView({
     showCheckout ||
     Boolean(completedOrder) ||
     showCameraScanner ||
+    showCustomerPicker ||
+    showParkedCarts ||
+    showParkPrompt ||
     quickCreateBarcode !== null ||
     scannerPaused;
 
@@ -396,6 +501,10 @@ export function RegisterView({
           setCustomTipRaw('');
           setOrderNote('');
           setShowOrderNote(false);
+          setSelectedCustomerId(null);
+          setRedeemBlocks(0);
+          setShowParkPrompt(false);
+          setParkLabelInput('');
           setLastAddedCartKey(null);
           notifyVoice('success', 'Ticket cleared.', 'Ticket cleared', transcript);
           return;
@@ -587,6 +696,9 @@ export function RegisterView({
     Boolean(modifierProduct) ||
     showCheckout ||
     Boolean(completedOrder) ||
+    showCustomerPicker ||
+    showParkedCarts ||
+    showParkPrompt ||
     quickCreateBarcode !== null ||
     scannerPaused;
 
@@ -666,6 +778,92 @@ export function RegisterView({
     setCustomTipRaw('');
     setOrderNote('');
     setShowOrderNote(false);
+    setSelectedCustomerId(null);
+    setRedeemBlocks(0);
+    setShowParkPrompt(false);
+    setParkLabelInput('');
+    setParkError(null);
+  };
+
+  const handleParkCurrentTicket = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (cart.length === 0) return;
+    setParkingSubmitting(true);
+    setParkError(null);
+    try {
+      const defaultLabel =
+        parkLabelInput.trim() ||
+        selectedCustomer?.name ||
+        orderNote.trim() ||
+        `Held Order (${cart.reduce((s, i) => s + i.qty, 0)} items)`;
+      await parkRegisterCart(store.id, {
+        label: defaultLabel,
+        cashierUid,
+        cashierName,
+        items: cart,
+        discountType,
+        discountValue,
+        taxExempt,
+        orderNote,
+        customerId: selectedCustomer?.id || null,
+        customerName: selectedCustomer?.name || '',
+      });
+      clearTicket();
+    } catch (err) {
+      setParkError(err instanceof Error ? err.message : 'Unable to park ticket.');
+    } finally {
+      setParkingSubmitting(false);
+    }
+  };
+
+  const handleResumeParkedCart = async (held: ParkedCart) => {
+    if (cart.length > 0) {
+      await parkRegisterCart(store.id, {
+        label: selectedCustomer?.name ? `${selectedCustomer.name} (Auto-held)` : 'Auto-held Ticket',
+        cashierUid,
+        cashierName,
+        items: cart,
+        discountType,
+        discountValue,
+        taxExempt,
+        orderNote,
+        customerId: selectedCustomer?.id || null,
+        customerName: selectedCustomer?.name || '',
+      });
+    }
+
+    const reconciledItems: CartItem[] = held.items.map((item) => {
+      const liveProd = products.find((p) => p.id === item.productId);
+      return {
+        ...item,
+        trackInventory: liveProd ? liveProd.trackInventory : item.trackInventory,
+        maxStockQty: liveProd ? liveProd.stockQty : item.maxStockQty,
+      };
+    });
+
+    setCart(reconciledItems);
+    setDiscountType(held.discountType);
+    if (held.discountType === 'fixed') {
+      setDiscountRaw((held.discountValue / 100).toFixed(2));
+      setShowDiscountEditor(true);
+    } else if (held.discountType === 'percent') {
+      setDiscountRaw(String(held.discountValue));
+      setShowDiscountEditor(true);
+    } else {
+      setDiscountRaw('');
+      setShowDiscountEditor(false);
+    }
+    setTaxExempt(held.taxExempt);
+    setOrderNote(held.orderNote);
+    setShowOrderNote(Boolean(held.orderNote));
+    setSelectedCustomerId(held.customerId || null);
+    setRedeemBlocks(0);
+    setTipPercentPreset(0);
+    setCustomTipRaw('');
+    setShowParkPrompt(false);
+    setParkLabelInput('');
+
+    await deleteParkedCart(store.id, held.id);
   };
 
   const handleChargeClick = () => {
@@ -703,6 +901,11 @@ export function RegisterView({
       cardPaidCents: payment.cardPaidCents,
       changeDueCents: payment.changeDueCents,
       orderNote,
+      customerId: selectedCustomer?.id || null,
+      customerName: selectedCustomer?.name || '',
+      loyaltyPointsEarned,
+      loyaltyPointsRedeemed: isOnline ? loyaltyRedemption.pointsToRedeem : 0,
+      loyaltyDiscountCents: isOnline ? loyaltyRedemption.discountCents : 0,
     };
 
     const queueLocally = () => {
@@ -1087,14 +1290,53 @@ export function RegisterView({
       {/* Right Ticket & Payment Panel */}
       <aside className="w-full lg:w-[390px] xl:w-[420px] shrink-0 glass-panel border-t lg:border-t-0 lg:border-l flex flex-col min-h-0">
         {/* Ticket Header */}
-        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-[#F1F5F9]">Current Ticket</h2>
-            <span className="text-xs font-mono tabular-nums text-[#64748B]">
-              ({cart.reduce((s, i) => s + i.qty, 0)} items)
+        <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-sm font-semibold text-[#F1F5F9] truncate">Current Ticket</h2>
+            <span className="text-xs font-mono tabular-nums text-[#64748B] shrink-0">
+              ({cart.reduce((s, i) => s + i.qty, 0)})
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowParkedCarts(true)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer whitespace-nowrap ${
+                parkedCarts.length > 0
+                  ? 'border-amber-500/50 text-amber-300 bg-amber-500/10'
+                  : 'border-[#242936] text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+              title="View parked open tickets"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Parked</span>
+              {parkedCarts.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-mono text-[10px] font-bold tabular-nums">
+                  {parkedCarts.length}
+                </span>
+              )}
+            </button>
+
+            {cart.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setParkLabelInput(selectedCustomer?.name || '');
+                  setParkError(null);
+                  setShowParkPrompt((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                  showParkPrompt
+                    ? 'border-amber-500 text-amber-300 bg-amber-500/10'
+                    : 'border-[#242936] text-[#94A3B8] hover:text-amber-300'
+                }`}
+                title="Park ticket on hold"
+              >
+                <PauseCircle className="w-3.5 h-3.5" />
+                <span>Park</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => setShowOrderNote((v) => !v)}
@@ -1111,12 +1353,95 @@ export function RegisterView({
               <button
                 type="button"
                 onClick={clearTicket}
-                className="text-xs text-[#94A3B8] hover:text-red-400 transition-colors cursor-pointer whitespace-nowrap"
+                className="text-xs text-[#94A3B8] hover:text-red-400 transition-colors cursor-pointer whitespace-nowrap pl-1"
               >
                 Clear
               </button>
             )}
           </div>
+        </div>
+
+        {/* Park Ticket Inline Prompt */}
+        {showParkPrompt && cart.length > 0 && (
+          <form
+            onSubmit={handleParkCurrentTicket}
+            className="px-5 py-3 border-b border-white/[0.08] glass-inset space-y-2"
+          >
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={parkLabelInput}
+                onChange={(e) => setParkLabelInput(e.target.value)}
+                maxLength={SCHEMA_LIMITS.PARKED_LABEL_MAX}
+                placeholder="Customer name, table, or hold label..."
+                autoFocus
+                className="flex-1 px-3 py-1.5 rounded-lg bg-[#090B0E]/80 border border-white/[0.08] text-xs text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              />
+              <button
+                type="submit"
+                disabled={parkingSubmitting}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+              >
+                {parkingSubmitting ? 'Saving...' : 'Hold'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowParkPrompt(false)}
+                className="p-1 text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
+                aria-label="Cancel parking"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {parkError && <p className="text-[11px] text-red-400">{parkError}</p>}
+          </form>
+        )}
+
+        {/* Customer Attachment Bar */}
+        <div className="px-5 py-2.5 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-white/[0.02]">
+          {selectedCustomer ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowCustomerPicker(true)}
+                className="flex items-center gap-2 min-w-0 text-left cursor-pointer group"
+              >
+                <Users className="w-3.5 h-3.5 text-sage-400 shrink-0" />
+                <span className="text-xs font-medium text-[#F1F5F9] truncate group-hover:text-sage-300">
+                  {selectedCustomer.name}
+                </span>
+                <span className="text-[11px] font-mono tabular-nums text-sage-400 shrink-0">
+                  {selectedCustomer.pointsBalance.toLocaleString()} pts
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCustomerId(null);
+                  setRedeemBlocks(0);
+                }}
+                className="p-1 rounded text-[#64748B] hover:text-red-400 cursor-pointer shrink-0"
+                aria-label="Detach customer"
+                title="Detach customer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setShowCustomerPicker(true)}
+              className="w-full flex items-center justify-between gap-2 text-xs text-[#94A3B8] hover:text-sage-300 transition-colors cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-2">
+                <UserPlus className="w-3.5 h-3.5 text-sage-400" />
+                Attach Customer (Loyalty &amp; History)
+              </span>
+              <span className="text-[11px] text-[#64748B] font-mono">
+                {customers.length}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Optional Order Note */}
@@ -1127,7 +1452,7 @@ export function RegisterView({
               value={orderNote}
               onChange={(e) => setOrderNote(e.target.value)}
               maxLength={300}
-              placeholder="Customer name, receipt note, or gift note..."
+              placeholder="Receipt note, gift note, or special instructions..."
               className="w-full px-3 py-2 rounded-lg bg-[#090B0E]/80 border border-white/[0.08] text-xs text-[#F1F5F9] focus:outline-none focus:border-terracotta-500"
             />
           </div>
@@ -1328,6 +1653,73 @@ export function RegisterView({
             )}
           </div>
 
+          {/* Loyalty Reward Controls */}
+          {selectedCustomer && loyaltyConfig.enabled && cart.length > 0 && (
+            <div className="p-2.5 rounded-lg glass-surface border space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium text-sage-300">
+                  <Award className="w-3.5 h-3.5 text-sage-400" />
+                  Loyalty ({selectedCustomer.pointsBalance.toLocaleString()} pts)
+                </span>
+                <span className="font-mono text-[11px] text-sage-400">
+                  +{loyaltyPointsEarned} pts on sale
+                </span>
+              </div>
+
+              {!isOnline ? (
+                <p className="text-[11px] text-amber-400">
+                  Offline mode: points redemption paused; earned points will credit upon sync.
+                </p>
+              ) : maxRedeemBlocks > 0 ? (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[11px] text-[#94A3B8]">
+                    {loyaltyConfig.redeemPointsBlock} pts ={' '}
+                    {formatCents(loyaltyConfig.redeemValueCents, store.currencySymbol)} off
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {loyaltyRedemption.blocksApplied > 0 ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setRedeemBlocks((b) => Math.max(0, b - 1))}
+                          className="w-6 h-6 rounded bg-[#090B0E] border border-white/10 flex items-center justify-center text-[#CBD5E1] cursor-pointer"
+                          aria-label="Decrease redeemed reward blocks"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span className="text-[11px] font-mono text-sage-300 px-1">
+                          -{formatCents(loyaltyRedemption.discountCents, store.currencySymbol)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={loyaltyRedemption.blocksApplied >= maxRedeemBlocks}
+                          onClick={() => setRedeemBlocks((b) => Math.min(maxRedeemBlocks, b + 1))}
+                          className="w-6 h-6 rounded bg-[#090B0E] border border-white/10 disabled:opacity-35 flex items-center justify-center text-[#CBD5E1] cursor-pointer"
+                          aria-label="Increase redeemed reward blocks"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setRedeemBlocks(1)}
+                        className="px-2.5 py-1 rounded bg-sage-500 hover:bg-sage-400 text-slate-950 font-semibold text-[11px] cursor-pointer whitespace-nowrap"
+                      >
+                        Redeem {formatCents(loyaltyConfig.redeemValueCents, store.currencySymbol)}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[11px] text-[#64748B]">
+                  Need {loyaltyConfig.redeemPointsBlock} pts to redeem{' '}
+                  {formatCents(loyaltyConfig.redeemValueCents, store.currencySymbol)} off.
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Numeric Summary */}
           <div className="space-y-1 text-xs pt-2 border-t border-[#242936]">
             <div className="flex justify-between text-[#94A3B8]">
@@ -1336,11 +1728,19 @@ export function RegisterView({
                 {formatCents(totals.subtotalCents, store.currencySymbol)}
               </span>
             </div>
-            {totals.discountCents > 0 && (
+            {totals.manualDiscountCents > 0 && (
               <div className="flex justify-between text-sage-400">
                 <span>Discount</span>
                 <span className="font-mono tabular-nums">
-                  -{formatCents(totals.discountCents, store.currencySymbol)}
+                  -{formatCents(totals.manualDiscountCents, store.currencySymbol)}
+                </span>
+              </div>
+            )}
+            {totals.loyaltyDiscountCents > 0 && (
+              <div className="flex justify-between text-sage-400">
+                <span>Loyalty Reward ({loyaltyRedemption.pointsToRedeem} pts)</span>
+                <span className="font-mono tabular-nums">
+                  -{formatCents(totals.loyaltyDiscountCents, store.currencySymbol)}
                 </span>
               </div>
             )}
@@ -1467,6 +1867,36 @@ export function RegisterView({
           order={completedOrder}
           store={store}
           onClose={() => setCompletedOrder(null)}
+        />
+      )}
+
+      {showCustomerPicker && (
+        <CustomerPickerModal
+          storeId={store.id}
+          currencySymbol={store.currencySymbol}
+          customers={customers}
+          selectedCustomerId={selectedCustomerId}
+          isOnline={isOnline}
+          onSelect={(customer) => {
+            setSelectedCustomerId(customer.id);
+            setRedeemBlocks(0);
+          }}
+          onClearSelection={() => {
+            setSelectedCustomerId(null);
+            setRedeemBlocks(0);
+          }}
+          onClose={() => setShowCustomerPicker(false)}
+        />
+      )}
+
+      {showParkedCarts && (
+        <ParkedCartsModal
+          store={store}
+          parkedCarts={parkedCarts}
+          isOnline={isOnline}
+          onResume={handleResumeParkedCart}
+          onDiscard={(cartId) => deleteParkedCart(store.id, cartId)}
+          onClose={() => setShowParkedCarts(false)}
         />
       )}
     </div>

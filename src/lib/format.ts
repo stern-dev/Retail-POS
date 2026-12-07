@@ -1,5 +1,8 @@
 import { Timestamp } from 'firebase/firestore';
-import { CartItem, DiscountType, Order, Store } from '../types/pos';
+import { Order, Store } from '../types/pos';
+import { computeCartUnitPriceCents, computeTicketTotals } from './posMath';
+
+export { computeCartUnitPriceCents, computeTicketTotals };
 
 export interface ResolvedReceiptBranding {
   businessName: string;
@@ -78,48 +81,6 @@ export function generateReceiptNumber(): string {
   return `CL-${y}${m}${d}-${rand}`;
 }
 
-export function computeCartUnitPriceCents(item: CartItem): number {
-  const delta = item.selectedModifiers.reduce((sum, mod) => sum + mod.priceDeltaCents, 0);
-  return Math.max(0, item.basePriceCents + delta);
-}
-
-export function computeTicketTotals(params: {
-  items: CartItem[];
-  discountType: DiscountType;
-  discountValue: number;
-  taxRatePercent: number;
-  taxExempt: boolean;
-  tipCents: number;
-}) {
-  const subtotalCents = params.items.reduce((sum, item) => {
-    return sum + computeCartUnitPriceCents(item) * item.qty;
-  }, 0);
-
-  let discountCents = 0;
-  if (params.discountType === 'percent') {
-    const pct = Math.min(100, Math.max(0, params.discountValue));
-    discountCents = Math.round((subtotalCents * pct) / 100);
-  } else if (params.discountType === 'fixed') {
-    discountCents = Math.min(subtotalCents, Math.max(0, Math.round(params.discountValue)));
-  }
-
-  const taxableBase = Math.max(0, subtotalCents - discountCents);
-  const effectiveTaxRate = params.taxExempt ? 0 : Math.max(0, params.taxRatePercent);
-  const taxCents = Math.round((taxableBase * effectiveTaxRate) / 100);
-  const tipCents = Math.max(0, Math.round(params.tipCents));
-  const totalCents = taxableBase + taxCents + tipCents;
-
-  return {
-    subtotalCents,
-    discountCents,
-    taxableBase,
-    effectiveTaxRate,
-    taxCents,
-    tipCents,
-    totalCents,
-  };
-}
-
 export function formatPlainTextReceipt(order: Order, store: Store): string {
   const branding = resolveReceiptBranding(store);
   const currencySymbol = store.currencySymbol || '$';
@@ -134,10 +95,14 @@ export function formatPlainTextReceipt(order: Order, store: Store): string {
   lines.push(`Receipt: ${order.receiptNumber}`);
   lines.push(`Date:    ${formatTimestamp(order.createdAt)}`);
   lines.push(`Cashier: ${order.cashierName}`);
-  lines.push(`Status:  ${order.status.toUpperCase()}`);
+  if (order.customerName) {
+    lines.push(`Customer:${order.customerName}`);
+  }
+  lines.push(`Status:  ${order.status.replace('_', ' ').toUpperCase()}`);
   lines.push('----------------------------------------');
   for (const item of order.items) {
-    lines.push(`${item.qty}x ${item.name}  ${formatCents(item.lineTotalCents, currencySymbol)}`);
+    const returnedSuffix = item.returnedQty && item.returnedQty > 0 ? ` (${item.returnedQty} returned)` : '';
+    lines.push(`${item.qty}x ${item.name}${returnedSuffix}  ${formatCents(item.lineTotalCents, currencySymbol)}`);
     for (const mod of item.selectedModifiers) {
       const deltaStr = mod.priceDeltaCents > 0 ? ` (+${formatCents(mod.priceDeltaCents, currencySymbol)})` : '';
       lines.push(`   + ${mod.groupName}: ${mod.optionLabel}${deltaStr}`);
@@ -151,16 +116,32 @@ export function formatPlainTextReceipt(order: Order, store: Store): string {
   if (order.discountCents > 0) {
     lines.push(`Discount: -${formatCents(order.discountCents, currencySymbol)}`);
   }
+  if ((order.loyaltyDiscountCents ?? 0) > 0) {
+    lines.push(`  (Includes Loyalty Reward: -${formatCents(order.loyaltyDiscountCents ?? 0, currencySymbol)})`);
+  }
   lines.push(`Tax (${order.taxRatePercent}%): ${formatCents(order.taxCents, currencySymbol)}`);
   if (order.tipCents > 0) {
     lines.push(`Tip:      ${formatCents(order.tipCents, currencySymbol)}`);
   }
   lines.push(`TOTAL:    ${formatCents(order.totalCents, currencySymbol)}`);
+  if ((order.refundedCents ?? 0) > 0) {
+    lines.push(`REFUNDED: -${formatCents(order.refundedCents ?? 0, currencySymbol)}`);
+    lines.push(`NET PAID: ${formatCents(Math.max(0, order.totalCents - (order.refundedCents ?? 0)), currencySymbol)}`);
+  }
   lines.push('----------------------------------------');
   lines.push(`Payment:  ${order.paymentMethod.toUpperCase()}`);
   if (order.cardPaidCents > 0) lines.push(`Card:     ${formatCents(order.cardPaidCents, currencySymbol)}`);
   if (order.cashTenderedCents > 0) lines.push(`Cash:     ${formatCents(order.cashTenderedCents, currencySymbol)}`);
   if (order.changeDueCents > 0) lines.push(`Change:   ${formatCents(order.changeDueCents, currencySymbol)}`);
+  if ((order.loyaltyPointsEarned ?? 0) > 0 || (order.loyaltyPointsRedeemed ?? 0) > 0) {
+    lines.push('----------------------------------------');
+    if ((order.loyaltyPointsRedeemed ?? 0) > 0) {
+      lines.push(`Points Redeemed: -${order.loyaltyPointsRedeemed} pts`);
+    }
+    if ((order.loyaltyPointsEarned ?? 0) > 0) {
+      lines.push(`Points Earned:   +${order.loyaltyPointsEarned} pts`);
+    }
+  }
   if (order.orderNote) {
     lines.push(`Note: ${order.orderNote}`);
   }

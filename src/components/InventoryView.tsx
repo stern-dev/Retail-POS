@@ -1,23 +1,35 @@
-import { useMemo, useState } from 'react';
-import { Edit2, Plus, Search, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, ClipboardCheck, Edit2, FileSpreadsheet, Plus, Search, Trash2, X } from 'lucide-react';
 import { Product, Store } from '../types/pos';
 import { formatCents } from '../lib/format';
 import { adjustProductStock, deleteProduct } from '../services/posService';
 import { getCategoryAccentStyle } from '../lib/themeAccents';
 import { ProductEditorModal } from './ProductEditorModal';
+import { BulkImportModal } from './BulkImportModal';
+import { QuickStocktakeSheet } from './QuickStocktakeSheet';
 
 interface InventoryViewProps {
   store: Store;
   products: Product[];
+  isOnline?: boolean;
 }
 
 type StockFilter = 'all' | 'low' | 'out' | 'inactive';
 
-export function InventoryView({ store, products }: InventoryViewProps) {
+export function InventoryView({ store, products, isOnline = true }: InventoryViewProps) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StockFilter>('all');
   const [editingProduct, setEditingProduct] = useState<Product | null | undefined>(undefined);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [showBulkImport, setShowBulkImport] = useState(false);
+  const [stocktakeOpen, setStocktakeOpen] = useState(false);
+  const [bannerNotice, setBannerNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!bannerNotice) return;
+    const timer = setTimeout(() => setBannerNotice(null), 6000);
+    return () => clearTimeout(timer);
+  }, [bannerNotice]);
 
   const stats = useMemo(() => {
     let totalUnits = 0;
@@ -64,6 +76,20 @@ export function InventoryView({ store, products }: InventoryViewProps) {
     setDeletingId(null);
   };
 
+  if (stocktakeOpen) {
+    return (
+      <QuickStocktakeSheet
+        storeId={store.id}
+        products={products}
+        isOnline={isOnline}
+        onApplied={(updatedCount) => {
+          setBannerNotice(`Stocktake saved: updated ${updatedCount} SKU${updatedCount === 1 ? '' : 's'}.`);
+        }}
+        onClose={() => setStocktakeOpen(false)}
+      />
+    );
+  }
+
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -73,15 +99,60 @@ export function InventoryView({ store, products }: InventoryViewProps) {
             Track on-hand quantities, restock low-inventory SKUs, and manage item modifiers.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setEditingProduct(null)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          Add Product
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setBannerNotice(null);
+              setStocktakeOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-sage-500/60 cursor-pointer whitespace-nowrap"
+          >
+            <ClipboardCheck className="w-4 h-4 text-sage-400" />
+            Stocktake Sheet
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setBannerNotice(null);
+              setShowBulkImport(true);
+            }}
+            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-amber-400" />
+            Bulk Import
+          </button>
+          <button
+            type="button"
+            onClick={() => setEditingProduct(null)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            Add Product
+          </button>
+        </div>
       </div>
+
+      {bannerNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="px-4 py-3 rounded-xl bg-sage-500/12 border border-sage-500/35 text-xs text-sage-200 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-sage-400 shrink-0" />
+            <span className="font-medium text-[#F1F5F9]">{bannerNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBannerNotice(null)}
+            className="inline-flex items-center gap-1 text-sage-300 hover:text-[#F1F5F9] font-medium cursor-pointer whitespace-nowrap"
+          >
+            <X className="w-3.5 h-3.5" />
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* 4-column KPI strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -296,6 +367,29 @@ export function InventoryView({ store, products }: InventoryViewProps) {
           defaultLowStock={store.lowStockDefault}
           product={editingProduct}
           onClose={() => setEditingProduct(undefined)}
+        />
+      )}
+
+      {showBulkImport && (
+        <BulkImportModal
+          storeId={store.id}
+          currencySymbol={store.currencySymbol}
+          defaultLowStock={store.lowStockDefault}
+          existingProducts={products}
+          isOnline={isOnline}
+          onCompleted={(result) => {
+            const failedCount = result.failedRows?.length ?? 0;
+            if (failedCount > 0) {
+              setBannerNotice(
+                `Bulk import partial: ${result.createdCount} created, ${result.updatedCount} updated, ${result.skippedCount} skipped, ${failedCount} failed.`,
+              );
+            } else {
+              setBannerNotice(
+                `Bulk import complete: ${result.createdCount} created, ${result.updatedCount} updated, ${result.skippedCount} skipped.`,
+              );
+            }
+          }}
+          onClose={() => setShowBulkImport(false)}
         />
       )}
     </div>

@@ -29,11 +29,13 @@ export function TopBar({
   const navItems: Array<{ id: WorkspaceTab; label: string }> = isCashier
     ? [
         { id: 'register', label: 'Register' },
+        { id: 'customers', label: 'Customers' },
         { id: 'orders', label: 'Orders' },
       ]
     : [
         { id: 'register', label: 'Register' },
         { id: 'inventory', label: lowStockCount > 0 ? `Inventory (${lowStockCount})` : 'Inventory' },
+        { id: 'customers', label: 'Customers' },
         { id: 'orders', label: 'Orders' },
         { id: 'analytics', label: 'Analytics' },
       ];
@@ -62,13 +64,13 @@ export function TopBar({
         {navItems.map((item) => {
           const active = activeTab === item.id;
           const activeTextClass =
-            item.id === 'inventory'
+            item.id === 'inventory' || item.id === 'customers'
               ? 'text-sage-300'
               : item.id === 'orders'
                 ? 'text-terracotta-300'
                 : 'text-amber-400';
           const activeBarClass =
-            item.id === 'inventory'
+            item.id === 'inventory' || item.id === 'customers'
               ? 'bg-sage-400'
               : item.id === 'orders'
                 ? 'bg-terracotta-400'

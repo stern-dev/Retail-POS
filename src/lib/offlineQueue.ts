@@ -1,95 +1,42 @@
 import { Timestamp } from 'firebase/firestore';
-import { computeCartUnitPriceCents } from './format';
-import { CheckoutPayload } from '../services/posService';
-import { Order, OrderItem, SCHEMA_LIMITS } from '../types/pos';
+import { Order } from '../types/pos';
+import {
+  buildOrderItemsFromCart,
+  loadOfflineQueueFromStorage,
+  loadReconciliationsFromStorage,
+  QueuedOfflineOrder,
+  saveOfflineQueueToStorage,
+  saveReconciliationsToStorage,
+  StockReconciliationNotice,
+} from './offlineQueueCore';
 
-export interface QueuedOfflineOrder {
-  offlineId: string;
-  storeId: string;
-  shiftId: string;
-  cashierUid: string;
-  cashierName: string;
-  receiptNumber: string;
-  queuedAtMs: number;
-  payload: CheckoutPayload;
-  lastSyncError?: string;
-}
-
-export interface StockReconciliationNotice {
-  id: string;
-  receiptNumber: string;
-  sku: string;
-  name: string;
-  soldQty: number;
-  serverStockBeforeSync: number;
-  createdAtMs: number;
-}
-
-function queueStorageKey(storeId: string): string {
-  return `counterline_offline_queue_v1:${storeId}`;
-}
-
-function reconciliationStorageKey(storeId: string): string {
-  return `counterline_reconciliation_v1:${storeId}`;
-}
+export type { CheckoutPayloadShape, QueuedOfflineOrder, StockReconciliationNotice } from './offlineQueueCore';
 
 export function loadOfflineQueue(storeId: string): QueuedOfflineOrder[] {
-  try {
-    const raw = window.localStorage.getItem(queueStorageKey(storeId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const storage = typeof window !== 'undefined' ? window.localStorage : null;
+  return loadOfflineQueueFromStorage(storage, storeId);
 }
 
 export function saveOfflineQueue(storeId: string, queue: QueuedOfflineOrder[]): void {
-  try {
-    window.localStorage.setItem(queueStorageKey(storeId), JSON.stringify(queue));
-  } catch {
-    // ignore quota errors
-  }
+  const storage = typeof window !== 'undefined' ? window.localStorage : null;
+  saveOfflineQueueToStorage(storage, storeId, queue);
 }
 
 export function loadReconciliations(storeId: string): StockReconciliationNotice[] {
-  try {
-    const raw = window.localStorage.getItem(reconciliationStorageKey(storeId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+  const storage = typeof window !== 'undefined' ? window.localStorage : null;
+  return loadReconciliationsFromStorage(storage, storeId);
 }
 
 export function saveReconciliations(
   storeId: string,
   notices: StockReconciliationNotice[],
 ): void {
-  try {
-    window.localStorage.setItem(reconciliationStorageKey(storeId), JSON.stringify(notices));
-  } catch {
-    // ignore quota errors
-  }
+  const storage = typeof window !== 'undefined' ? window.localStorage : null;
+  saveReconciliationsToStorage(storage, storeId, notices);
 }
 
 export function queuedOrderToDisplayOrder(q: QueuedOfflineOrder): Order {
-  const items: OrderItem[] = q.payload.items
-    .slice(0, SCHEMA_LIMITS.ORDER_ITEMS_MAX)
-    .map((item) => {
-      const unitPriceCents = computeCartUnitPriceCents(item);
-      return {
-        productId: item.productId,
-        sku: item.sku,
-        name: item.name,
-        qty: item.qty,
-        unitPriceCents,
-        selectedModifiers: item.selectedModifiers,
-        note: item.note,
-        lineTotalCents: unitPriceCents * item.qty,
-      };
-    });
+  const items = buildOrderItemsFromCart(q.payload.items);
 
   return {
     id: `offline_${q.offlineId}`,
@@ -112,6 +59,11 @@ export function queuedOrderToDisplayOrder(q: QueuedOfflineOrder): Order {
     cardPaidCents: q.payload.cardPaidCents,
     changeDueCents: q.payload.changeDueCents,
     orderNote: q.payload.orderNote,
+    customerId: q.payload.customerId ?? null,
+    customerName: q.payload.customerName ?? '',
+    loyaltyPointsEarned: q.payload.loyaltyPointsEarned ?? 0,
+    loyaltyPointsRedeemed: q.payload.loyaltyPointsRedeemed ?? 0,
+    loyaltyDiscountCents: q.payload.loyaltyDiscountCents ?? 0,
     createdAt: Timestamp.fromMillis(q.queuedAtMs),
     updatedAt: Timestamp.fromMillis(q.queuedAtMs),
   };

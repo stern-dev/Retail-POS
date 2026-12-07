@@ -2,13 +2,18 @@ import {
   collection,
   deleteDoc,
   doc,
+  DocumentData,
   getDocs,
   limit,
   orderBy,
+  Query,
   query,
+  QueryDocumentSnapshot,
+  QuerySnapshot,
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   updateDoc,
   where,
@@ -17,19 +22,32 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { STARTER_CATALOG } from '../lib/starterCatalog';
 import {
+  CashEventType,
   CartItem,
+  Customer,
   DiscountType,
   ModifierGroup,
   Order,
   OrderItem,
-  PaymentMethod,
+  ParkedCart,
   Product,
+  RefundEvent,
   SCHEMA_LIMITS,
   Shift,
   Store,
 } from '../types/pos';
-import { computeCartUnitPriceCents, generateReceiptNumber } from '../lib/format';
-import { QueuedOfflineOrder, StockReconciliationNotice } from '../lib/offlineQueue';
+import { generateReceiptNumber } from '../lib/format';
+import { computePartialRefundBreakdown } from '../lib/posMath';
+import {
+  buildOrderItemsFromCart,
+  CheckoutPayloadShape,
+  computeSyncStockDelta,
+  QueuedOfflineOrder,
+  StockReconciliationNotice,
+} from '../lib/offlineQueueCore';
+import { FailedCatalogImportRow, ImportPreviewRow } from '../lib/catalogImport';
+
+export type CheckoutPayload = CheckoutPayloadShape;
 
 function clampText(value: string, max: number): string {
   return value.trim().slice(0, max);
@@ -88,6 +106,10 @@ export async function createStore(
     taxRatePercent: Math.min(50, Math.max(0, Number(input.taxRatePercent) || 0)),
     lowStockDefault: Math.min(10000, Math.max(0, Math.round(input.lowStockDefault) || 5)),
     receiptFooter: clampText(input.receiptFooter, SCHEMA_LIMITS.RECEIPT_FOOTER_MAX),
+    loyaltyEnabled: true,
+    loyaltyPointsPerUnit: 1,
+    loyaltyRedeemPointsBlock: 100,
+    loyaltyRedeemValueCents: 500,
     seededStarterCatalog: false,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -113,6 +135,10 @@ export async function createStore(
     taxRatePercent: payload.taxRatePercent,
     lowStockDefault: payload.lowStockDefault,
     receiptFooter: payload.receiptFooter,
+    loyaltyEnabled: payload.loyaltyEnabled,
+    loyaltyPointsPerUnit: payload.loyaltyPointsPerUnit,
+    loyaltyRedeemPointsBlock: payload.loyaltyRedeemPointsBlock,
+    loyaltyRedeemValueCents: payload.loyaltyRedeemValueCents,
     seededStarterCatalog: input.seedCatalog,
   };
 }
@@ -150,6 +176,10 @@ export async function updateStoreSettings(
     receiptShowPhone?: boolean;
     receiptShowEmail?: boolean;
     receiptShowWebsite?: boolean;
+    loyaltyEnabled?: boolean;
+    loyaltyPointsPerUnit?: number;
+    loyaltyRedeemPointsBlock?: number;
+    loyaltyRedeemValueCents?: number;
   },
 ): Promise<void> {
   const path = `stores/${storeId}`;
@@ -176,6 +206,16 @@ export async function updateStoreSettings(
       receiptShowPhone: input.receiptShowPhone ?? true,
       receiptShowEmail: input.receiptShowEmail ?? true,
       receiptShowWebsite: input.receiptShowWebsite ?? true,
+      loyaltyEnabled: input.loyaltyEnabled ?? true,
+      loyaltyPointsPerUnit: Math.min(100, Math.max(0, Math.round(input.loyaltyPointsPerUnit ?? 1))),
+      loyaltyRedeemPointsBlock: Math.min(
+        100000,
+        Math.max(1, Math.round(input.loyaltyRedeemPointsBlock ?? 100)),
+      ),
+      loyaltyRedeemValueCents: Math.min(
+        1000000,
+        Math.max(0, Math.round(input.loyaltyRedeemValueCents ?? 500)),
+      ),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -285,6 +325,191 @@ export async function deleteProduct(storeId: string, productId: string): Promise
   }
 }
 
+export async function fetchAdditionalProducts(
+  storeId: string,
+  cursorDoc: QueryDocumentSnapshot<DocumentData>,
+  maxTotalExtra = 1800,
+): Promise<Product[]> {
+  const path = `stores/${storeId}/products`;
+  const results: Product[] = [];
+  let currentCursor: QueryDocumentSnapshot<DocumentData> | null = cursorDoc;
+
+  try {
+    while (currentCursor && results.length < maxTotalExtra) {
+      const q: Query<DocumentData> = query(
+        collection(db, path),
+        orderBy('name'),
+        startAfter(currentCursor),
+        limit(500),
+      );
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        results.push({ id: d.id, ...(d.data() as Omit<Product, 'id'>) });
+      }
+      if (snap.docs.length < 500) break;
+      currentCursor = snap.docs[snap.docs.length - 1];
+    }
+    return results;
+  } catch (error) {
+    if (isOfflineNetworkError(error)) return results;
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createCustomer(
+  storeId: string,
+  input: {
+    name: string;
+    phone: string;
+    email: string;
+    notes: string;
+  },
+): Promise<Customer> {
+  const ref = doc(collection(db, 'stores', storeId, 'customers'));
+  const path = `stores/${storeId}/customers/${ref.id}`;
+  const cleanName = clampText(input.name, SCHEMA_LIMITS.CUSTOMER_NAME_MAX) || 'Walk-in Guest';
+  const cleanPhone = clampText(input.phone, SCHEMA_LIMITS.CUSTOMER_PHONE_MAX);
+  const cleanEmail = clampText(input.email, SCHEMA_LIMITS.CUSTOMER_EMAIL_MAX);
+  const cleanNotes = clampText(input.notes, SCHEMA_LIMITS.CUSTOMER_NOTES_MAX);
+
+  try {
+    await setDoc(ref, {
+      name: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail,
+      notes: cleanNotes,
+      pointsBalance: 0,
+      lifetimeSpendCents: 0,
+      visitCount: 0,
+      lastOrderAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      id: ref.id,
+      name: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail,
+      notes: cleanNotes,
+      pointsBalance: 0,
+      lifetimeSpendCents: 0,
+      visitCount: 0,
+      lastOrderAt: null,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCustomerProfile(
+  storeId: string,
+  customerId: string,
+  input: {
+    name: string;
+    phone: string;
+    email: string;
+    notes: string;
+    pointsBalance: number;
+  },
+): Promise<void> {
+  const path = `stores/${storeId}/customers/${customerId}`;
+  try {
+    await updateDoc(doc(db, 'stores', storeId, 'customers', customerId), {
+      name: clampText(input.name, SCHEMA_LIMITS.CUSTOMER_NAME_MAX) || 'Customer',
+      phone: clampText(input.phone, SCHEMA_LIMITS.CUSTOMER_PHONE_MAX),
+      email: clampText(input.email, SCHEMA_LIMITS.CUSTOMER_EMAIL_MAX),
+      notes: clampText(input.notes, SCHEMA_LIMITS.CUSTOMER_NOTES_MAX),
+      pointsBalance: Math.min(100000000, Math.max(0, Math.round(input.pointsBalance))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteCustomer(storeId: string, customerId: string): Promise<void> {
+  const path = `stores/${storeId}/customers/${customerId}`;
+  try {
+    await deleteDoc(doc(db, 'stores', storeId, 'customers', customerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchCustomerOrders(
+  storeId: string,
+  customerId: string,
+  maxLimit = 50,
+): Promise<Order[]> {
+  const path = `stores/${storeId}/orders`;
+  try {
+    const q = query(
+      collection(db, path),
+      where('customerId', '==', customerId),
+      limit(maxLimit),
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }))
+      .sort((a, b) => {
+        const aMs = a.createdAt ? a.createdAt.toDate().getTime() : 0;
+        const bMs = b.createdAt ? b.createdAt.toDate().getTime() : 0;
+        return bMs - aMs;
+      });
+  } catch (error) {
+    if (isOfflineNetworkError(error)) return [];
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function parkRegisterCart(
+  storeId: string,
+  input: {
+    label: string;
+    cashierUid: string;
+    cashierName: string;
+    items: CartItem[];
+    discountType: DiscountType;
+    discountValue: number;
+    taxExempt: boolean;
+    orderNote: string;
+    customerId: string | null;
+    customerName: string;
+  },
+): Promise<string> {
+  const ref = doc(collection(db, 'stores', storeId, 'parkedCarts'));
+  const path = `stores/${storeId}/parkedCarts/${ref.id}`;
+  try {
+    await setDoc(ref, {
+      label: clampText(input.label, SCHEMA_LIMITS.PARKED_LABEL_MAX) || 'Held Order',
+      cashierUid: input.cashierUid,
+      cashierName: clampText(input.cashierName, SCHEMA_LIMITS.CASHIER_NAME_MAX) || 'Cashier',
+      items: input.items.slice(0, SCHEMA_LIMITS.ORDER_ITEMS_MAX),
+      discountType: input.discountType,
+      discountValue: Math.max(0, Number(input.discountValue) || 0),
+      taxExempt: Boolean(input.taxExempt),
+      orderNote: clampText(input.orderNote, SCHEMA_LIMITS.ORDER_NOTE_MAX),
+      customerId: input.customerId || null,
+      customerName: clampText(input.customerName || '', SCHEMA_LIMITS.CUSTOMER_NAME_MAX),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteParkedCart(storeId: string, cartId: string): Promise<void> {
+  const path = `stores/${storeId}/parkedCarts/${cartId}`;
+  try {
+    await deleteDoc(doc(db, 'stores', storeId, 'parkedCarts', cartId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export async function openShift(
   storeId: string,
   cashierUid: string,
@@ -305,6 +530,9 @@ export async function openShift(
       cashSalesCents: 0,
       cardSalesCents: 0,
       refundedCents: 0,
+      cashRefundedCents: 0,
+      paidInCents: 0,
+      paidOutCents: 0,
       taxCollectedCents: 0,
       tipsCollectedCents: 0,
       orderCount: 0,
@@ -347,21 +575,77 @@ export async function closeShift(
   }
 }
 
-export interface CheckoutPayload {
-  items: CartItem[];
-  subtotalCents: number;
-  discountType: DiscountType;
-  discountValue: number;
-  discountCents: number;
-  taxRatePercent: number;
-  taxCents: number;
-  tipCents: number;
-  totalCents: number;
-  paymentMethod: PaymentMethod;
-  cashTenderedCents: number;
-  cardPaidCents: number;
-  changeDueCents: number;
-  orderNote: string;
+export async function recordShiftCashEvent(
+  storeId: string,
+  shiftId: string,
+  input: {
+    type: CashEventType;
+    amountCents: number;
+    reason: string;
+    staffUid: string;
+    staffName: string;
+  },
+): Promise<void> {
+  const shiftRef = doc(db, 'stores', storeId, 'shifts', shiftId);
+  const eventRef = doc(collection(db, 'stores', storeId, 'shifts', shiftId, 'cashEvents'));
+  const eventPath = `stores/${storeId}/shifts/${shiftId}/cashEvents/${eventRef.id}`;
+  const cleanAmount = Math.min(100000000, Math.max(1, Math.round(input.amountCents)));
+  const cleanReason = clampText(input.reason, SCHEMA_LIMITS.CASH_EVENT_REASON_MAX);
+  if (!cleanReason) {
+    throw new Error('Please enter a reason for this drawer adjustment.');
+  }
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const shiftSnap = await tx.get(shiftRef);
+      if (!shiftSnap.exists()) {
+        throw new Error('Active shift not found.');
+      }
+      const shiftData = shiftSnap.data() as Omit<Shift, 'id'>;
+      if (shiftData.status !== 'open') {
+        throw new Error('Cannot log cash drops on a closed shift.');
+      }
+
+      if (input.type === 'paid_out' && cleanAmount > shiftData.expectedCashCents) {
+        throw new Error('Paid-out amount exceeds expected cash currently in the drawer.');
+      }
+
+      const nextPaidIn = (shiftData.paidInCents ?? 0) + (input.type === 'paid_in' ? cleanAmount : 0);
+      const nextPaidOut =
+        (shiftData.paidOutCents ?? 0) + (input.type === 'paid_out' ? cleanAmount : 0);
+      const nextExpectedCash =
+        input.type === 'paid_in'
+          ? shiftData.expectedCashCents + cleanAmount
+          : Math.max(0, shiftData.expectedCashCents - cleanAmount);
+
+      tx.set(eventRef, {
+        type: input.type,
+        amountCents: cleanAmount,
+        reason: cleanReason,
+        staffUid: input.staffUid,
+        staffName: clampText(input.staffName, SCHEMA_LIMITS.CASHIER_NAME_MAX) || 'Staff',
+        createdAt: serverTimestamp(),
+      });
+
+      tx.update(shiftRef, {
+        paidInCents: nextPaidIn,
+        paidOutCents: nextPaidOut,
+        expectedCashCents: nextExpectedCash,
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('drawer') ||
+        error.message.includes('closed shift') ||
+        error.message.includes('not found') ||
+        error.message.includes('reason'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, eventPath);
+  }
 }
 
 export async function completeCheckoutTransaction(
@@ -374,26 +658,25 @@ export async function completeCheckoutTransaction(
   const ordersPath = `stores/${storeId}/orders`;
   const orderRef = doc(collection(db, 'stores', storeId, 'orders'));
   const shiftRef = doc(db, 'stores', storeId, 'shifts', shiftId);
+  const customerRef = payload.customerId
+    ? doc(db, 'stores', storeId, 'customers', payload.customerId)
+    : null;
   const receiptNumber = generateReceiptNumber();
 
-  const orderItems: OrderItem[] = payload.items.slice(0, SCHEMA_LIMITS.ORDER_ITEMS_MAX).map((item) => {
-    const unitPriceCents = computeCartUnitPriceCents(item);
-    return {
-      productId: item.productId,
-      sku: clampText(item.sku, SCHEMA_LIMITS.PRODUCT_SKU_MAX),
-      name: clampText(item.name, SCHEMA_LIMITS.PRODUCT_NAME_MAX),
-      qty: Math.max(1, Math.round(item.qty)),
-      unitPriceCents,
-      selectedModifiers: item.selectedModifiers.slice(0, 8),
-      note: clampText(item.note, 160),
-      lineTotalCents: unitPriceCents * Math.max(1, Math.round(item.qty)),
-    };
-  });
-
+  const orderItems = buildOrderItemsFromCart(payload.items);
   const netCashSalesAdded = Math.max(0, payload.totalCents - payload.cardPaidCents);
   const cardSalesAdded = Math.max(0, payload.cardPaidCents);
+  const pointsEarned = Math.max(0, Math.round(payload.loyaltyPointsEarned ?? 0));
+  const pointsRedeemed = Math.max(0, Math.round(payload.loyaltyPointsRedeemed ?? 0));
+  const loyaltyDiscountCents = Math.max(0, Math.round(payload.loyaltyDiscountCents ?? 0));
 
   try {
+    let resolvedCustomerId: string | null = payload.customerId ?? null;
+    let resolvedCustomerName = clampText(
+      payload.customerName || '',
+      SCHEMA_LIMITS.CUSTOMER_NAME_MAX,
+    );
+
     await runTransaction(db, async (tx) => {
       // 1. Read shift
       const shiftSnap = await tx.get(shiftRef);
@@ -405,7 +688,23 @@ export async function completeCheckoutTransaction(
         throw new Error('Your shift is closed. Please open a new shift before checking out.');
       }
 
-      // 2. Read unique products in cart
+      // 2. Read optional customer
+      let customerData: Omit<Customer, 'id'> | null = null;
+      if (customerRef) {
+        const custSnap = await tx.get(customerRef);
+        if (!custSnap.exists()) {
+          throw new Error('Selected customer profile no longer exists.');
+        }
+        customerData = custSnap.data() as Omit<Customer, 'id'>;
+        if (pointsRedeemed > customerData.pointsBalance) {
+          throw new Error(
+            `Customer only has ${customerData.pointsBalance} pts available to redeem.`,
+          );
+        }
+        resolvedCustomerName = customerData.name;
+      }
+
+      // 3. Read unique products in cart
       const qtyByProductId = new Map<string, number>();
       for (const item of orderItems) {
         qtyByProductId.set(item.productId, (qtyByProductId.get(item.productId) || 0) + item.qty);
@@ -429,12 +728,31 @@ export async function completeCheckoutTransaction(
         }
       }
 
-      // 3. Perform atomic writes
+      // 4. Perform atomic writes
       for (const upd of productUpdates) {
         tx.update(upd.ref, {
           stockQty: upd.newStockQty,
           updatedAt: serverTimestamp(),
         });
+      }
+
+      if (customerRef && customerData) {
+        const nextPoints = Math.min(
+          100000000,
+          Math.max(0, customerData.pointsBalance - pointsRedeemed + pointsEarned),
+        );
+        tx.update(customerRef, {
+          pointsBalance: nextPoints,
+          lifetimeSpendCents: Math.min(
+            1000000000,
+            customerData.lifetimeSpendCents + Math.max(0, Math.round(payload.totalCents)),
+          ),
+          visitCount: Math.min(1000000, customerData.visitCount + 1),
+          lastOrderAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        resolvedCustomerId = null;
       }
 
       tx.set(orderRef, {
@@ -457,6 +775,15 @@ export async function completeCheckoutTransaction(
         cardPaidCents: Math.max(0, Math.round(payload.cardPaidCents)),
         changeDueCents: Math.max(0, Math.round(payload.changeDueCents)),
         orderNote: clampText(payload.orderNote, SCHEMA_LIMITS.ORDER_NOTE_MAX),
+        customerId: resolvedCustomerId,
+        customerName: resolvedCustomerName,
+        loyaltyPointsEarned: pointsEarned,
+        loyaltyPointsRedeemed: pointsRedeemed,
+        loyaltyDiscountCents,
+        refundedCents: 0,
+        refundedCashCents: 0,
+        refundedCardCents: 0,
+        refundEvents: [],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -493,9 +820,24 @@ export async function completeCheckoutTransaction(
       cardPaidCents: payload.cardPaidCents,
       changeDueCents: payload.changeDueCents,
       orderNote: clampText(payload.orderNote, SCHEMA_LIMITS.ORDER_NOTE_MAX),
+      customerId: resolvedCustomerId,
+      customerName: resolvedCustomerName,
+      loyaltyPointsEarned: pointsEarned,
+      loyaltyPointsRedeemed: pointsRedeemed,
+      loyaltyDiscountCents,
+      refundedCents: 0,
+      refundedCashCents: 0,
+      refundedCardCents: 0,
+      refundEvents: [],
     };
   } catch (error) {
-    if (error instanceof Error && (error.message.startsWith('Insufficient stock') || error.message.includes('shift'))) {
+    if (
+      error instanceof Error &&
+      (error.message.startsWith('Insufficient stock') ||
+        error.message.includes('shift') ||
+        error.message.includes('Customer') ||
+        error.message.includes('customer'))
+    ) {
       throw error;
     }
     if (isOfflineNetworkError(error)) {
@@ -506,7 +848,7 @@ export async function completeCheckoutTransaction(
 }
 
 export function isOfflineNetworkError(error: unknown): boolean {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
   if (!error || typeof error !== 'object') return false;
   const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
   return (
@@ -527,24 +869,10 @@ export async function syncQueuedCheckoutTransaction(
   const orderRef = doc(collection(db, 'stores', storeId, 'orders'));
   const payload = queuedOrder.payload;
 
-  const orderItems: OrderItem[] = payload.items
-    .slice(0, SCHEMA_LIMITS.ORDER_ITEMS_MAX)
-    .map((item) => {
-      const unitPriceCents = computeCartUnitPriceCents(item);
-      return {
-        productId: item.productId,
-        sku: clampText(item.sku, SCHEMA_LIMITS.PRODUCT_SKU_MAX),
-        name: clampText(item.name, SCHEMA_LIMITS.PRODUCT_NAME_MAX),
-        qty: Math.max(1, Math.round(item.qty)),
-        unitPriceCents,
-        selectedModifiers: item.selectedModifiers.slice(0, 8),
-        note: clampText(item.note, 160),
-        lineTotalCents: unitPriceCents * Math.max(1, Math.round(item.qty)),
-      };
-    });
-
+  const orderItems = buildOrderItemsFromCart(payload.items);
   const netCashSalesAdded = Math.max(0, payload.totalCents - payload.cardPaidCents);
   const cardSalesAdded = Math.max(0, payload.cardPaidCents);
+  const pointsEarned = Math.max(0, Math.round(payload.loyaltyPointsEarned ?? 0));
   const shortfalls: StockReconciliationNotice[] = [];
 
   try {
@@ -575,6 +903,17 @@ export async function syncQueuedCheckoutTransaction(
         throw new Error('Open a register shift to sync pending offline sales.');
       }
 
+      const customerRef = payload.customerId
+        ? doc(db, 'stores', storeId, 'customers', payload.customerId)
+        : null;
+      let customerData: Omit<Customer, 'id'> | null = null;
+      if (customerRef) {
+        const custSnap = await tx.get(customerRef);
+        if (custSnap.exists()) {
+          customerData = custSnap.data() as Omit<Customer, 'id'>;
+        }
+      }
+
       const qtyByProductId = new Map<string, { qty: number; sku: string; name: string }>();
       for (const item of orderItems) {
         const prev = qtyByProductId.get(item.productId);
@@ -591,21 +930,23 @@ export async function syncQueuedCheckoutTransaction(
         const productSnap = await tx.get(productRef);
         if (productSnap.exists()) {
           const pData = productSnap.data() as Omit<Product, 'id'>;
+          const delta = computeSyncStockDelta({
+            serverStockQty: pData.stockQty,
+            trackInventory: pData.trackInventory,
+            requestedQty: info.qty,
+            offlineId: queuedOrder.offlineId,
+            receiptNumber: queuedOrder.receiptNumber,
+            productId,
+            sku: pData.sku || info.sku,
+            name: pData.name || info.name,
+          });
+          if (delta.shortfall) {
+            shortfalls.push(delta.shortfall);
+          }
           if (pData.trackInventory) {
-            if (pData.stockQty < info.qty) {
-              shortfalls.push({
-                id: `${queuedOrder.offlineId}_${productId}`,
-                receiptNumber: queuedOrder.receiptNumber,
-                sku: pData.sku || info.sku,
-                name: pData.name || info.name,
-                soldQty: info.qty,
-                serverStockBeforeSync: pData.stockQty,
-                createdAtMs: Date.now(),
-              });
-            }
             productUpdates.push({
               ref: productRef,
-              newStockQty: Math.max(0, pData.stockQty - info.qty),
+              newStockQty: delta.newStockQty,
             });
           }
         }
@@ -614,6 +955,24 @@ export async function syncQueuedCheckoutTransaction(
       for (const upd of productUpdates) {
         tx.update(upd.ref, {
           stockQty: upd.newStockQty,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      const activeCustomerId = customerData ? payload.customerId || null : null;
+      const activeCustomerName = customerData
+        ? customerData.name
+        : clampText(payload.customerName || '', SCHEMA_LIMITS.CUSTOMER_NAME_MAX);
+
+      if (customerRef && customerData) {
+        tx.update(customerRef, {
+          pointsBalance: Math.min(100000000, customerData.pointsBalance + pointsEarned),
+          lifetimeSpendCents: Math.min(
+            1000000000,
+            customerData.lifetimeSpendCents + Math.max(0, Math.round(payload.totalCents)),
+          ),
+          visitCount: Math.min(1000000, customerData.visitCount + 1),
+          lastOrderAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       }
@@ -638,6 +997,15 @@ export async function syncQueuedCheckoutTransaction(
         cardPaidCents: Math.max(0, Math.round(payload.cardPaidCents)),
         changeDueCents: Math.max(0, Math.round(payload.changeDueCents)),
         orderNote: clampText(payload.orderNote, SCHEMA_LIMITS.ORDER_NOTE_MAX),
+        customerId: activeCustomerId,
+        customerName: activeCustomerName,
+        loyaltyPointsEarned: pointsEarned,
+        loyaltyPointsRedeemed: 0,
+        loyaltyDiscountCents: 0,
+        refundedCents: 0,
+        refundedCashCents: 0,
+        refundedCardCents: 0,
+        refundEvents: [],
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -664,18 +1032,21 @@ export async function syncQueuedCheckoutTransaction(
   }
 }
 
-export async function refundOrderTransaction(
+export async function processPartialRefundTransaction(
   storeId: string,
-  order: Order,
+  orderId: string,
   activeOpenShiftId: string | null,
+  params: {
+    staffUid: string;
+    staffName: string;
+    returnQtyByIndex: Record<number, number>;
+    reason: string;
+    restockInventory: boolean;
+    includeTip: boolean;
+  },
 ): Promise<void> {
-  const orderPath = `stores/${storeId}/orders/${order.id}`;
-  const orderRef = doc(db, 'stores', storeId, 'orders', order.id);
-  const origShiftRef = doc(db, 'stores', storeId, 'shifts', order.shiftId);
-  const activeShiftRef =
-    activeOpenShiftId && activeOpenShiftId !== order.shiftId
-      ? doc(db, 'stores', storeId, 'shifts', activeOpenShiftId)
-      : null;
+  const orderPath = `stores/${storeId}/orders/${orderId}`;
+  const orderRef = doc(db, 'stores', storeId, 'orders', orderId);
 
   try {
     await runTransaction(db, async (tx) => {
@@ -684,34 +1055,56 @@ export async function refundOrderTransaction(
         throw new Error('Order no longer exists.');
       }
       const orderData = orderSnap.data() as Omit<Order, 'id'>;
-      if (orderData.status !== 'completed') {
-        throw new Error('This order has already been refunded.');
+      if (orderData.status === 'refunded') {
+        throw new Error('This order has already been fully refunded.');
       }
 
+      const breakdown = computePartialRefundBreakdown({
+        order: orderData,
+        returnQtyByIndex: params.returnQtyByIndex,
+        includeTip: params.includeTip,
+      });
+      if (breakdown.selectedCount === 0) {
+        throw new Error('Select at least one item quantity to refund.');
+      }
+
+      const origShiftRef = doc(db, 'stores', storeId, 'shifts', orderData.shiftId);
       const origShiftSnap = await tx.get(origShiftRef);
+
+      const activeShiftRef =
+        activeOpenShiftId && activeOpenShiftId !== orderData.shiftId
+          ? doc(db, 'stores', storeId, 'shifts', activeOpenShiftId)
+          : null;
       const activeShiftSnap = activeShiftRef ? await tx.get(activeShiftRef) : null;
 
-      // Restore inventory stock
-      const qtyByProductId = new Map<string, number>();
-      for (const item of orderData.items) {
-        qtyByProductId.set(item.productId, (qtyByProductId.get(item.productId) || 0) + item.qty);
-      }
+      const customerRef = orderData.customerId
+        ? doc(db, 'stores', storeId, 'customers', orderData.customerId)
+        : null;
+      const customerSnap = customerRef ? await tx.get(customerRef) : null;
 
+      // Read products to restock before any writes
       const stockRestores: Array<{ ref: ReturnType<typeof doc>; newStockQty: number }> = [];
-      for (const [productId, qty] of qtyByProductId.entries()) {
-        const productRef = doc(db, 'stores', storeId, 'products', productId);
-        const pSnap = await tx.get(productRef);
-        if (pSnap.exists()) {
-          const pData = pSnap.data() as Omit<Product, 'id'>;
-          if (pData.trackInventory) {
-            stockRestores.push({
-              ref: productRef,
-              newStockQty: Math.min(1000000, pData.stockQty + qty),
-            });
+      if (params.restockInventory) {
+        const qtyByProductId = new Map<string, number>();
+        for (const item of breakdown.itemsToReturn) {
+          qtyByProductId.set(item.productId, (qtyByProductId.get(item.productId) || 0) + item.qty);
+        }
+        for (const [productId, qty] of qtyByProductId.entries()) {
+          const productRef = doc(db, 'stores', storeId, 'products', productId);
+          const pSnap = await tx.get(productRef);
+          if (pSnap.exists()) {
+            const pData = pSnap.data() as Omit<Product, 'id'>;
+            if (pData.trackInventory) {
+              stockRestores.push({
+                ref: productRef,
+                newStockQty: Math.min(1000000, pData.stockQty + qty),
+              });
+            }
           }
         }
       }
 
+      // Apply all writes
       for (const restore of stockRestores) {
         tx.update(restore.ref, {
           stockQty: restore.newStockQty,
@@ -719,40 +1112,131 @@ export async function refundOrderTransaction(
         });
       }
 
+      const updatedItems: OrderItem[] = orderData.items.map((item, idx) => {
+        const prevRet = Math.max(0, item.returnedQty ?? 0);
+        const addedRet = Math.min(
+          Math.max(0, item.qty - prevRet),
+          Math.max(0, Math.round(params.returnQtyByIndex[idx] ?? 0)),
+        );
+        return {
+          ...item,
+          returnedQty: prevRet + addedRet,
+        };
+      });
+
+      const refundEvent: RefundEvent = {
+        id: `ref_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        createdAtMs: Date.now(),
+        staffUid: params.staffUid,
+        staffName: clampText(params.staffName, SCHEMA_LIMITS.CASHIER_NAME_MAX) || 'Manager',
+        reason: clampText(params.reason, SCHEMA_LIMITS.REFUND_REASON_MAX) || 'Customer return',
+        restocked: params.restockInventory,
+        refundedCents: breakdown.totalRefundCents,
+        refundedCashCents: breakdown.refundCashCents,
+        refundedCardCents: breakdown.refundCardCents,
+        pointsClawedBack: breakdown.pointsClawedBack,
+        items: breakdown.itemsToReturn,
+      };
+
+      const nextRefundEvents = [...(orderData.refundEvents ?? []), refundEvent].slice(
+        -SCHEMA_LIMITS.REFUND_EVENTS_MAX,
+      );
+
       tx.update(orderRef, {
-        status: 'refunded',
+        status: breakdown.nextStatus,
+        items: updatedItems,
+        refundedCents: (orderData.refundedCents ?? 0) + breakdown.totalRefundCents,
+        refundedCashCents: (orderData.refundedCashCents ?? 0) + breakdown.refundCashCents,
+        refundedCardCents: (orderData.refundedCardCents ?? 0) + breakdown.refundCardCents,
+        refundEvents: nextRefundEvents,
         updatedAt: serverTimestamp(),
       });
 
-      const netCashRefund = Math.max(0, orderData.totalCents - orderData.cardPaidCents);
-      if (origShiftSnap.exists()) {
+      if (origShiftSnap.exists() && (origShiftSnap.data() as Omit<Shift, 'id'>).status === 'open') {
         const origShiftData = origShiftSnap.data() as Omit<Shift, 'id'>;
-        if (origShiftData.status === 'open') {
-          tx.update(origShiftRef, {
-            refundedCents: origShiftData.refundedCents + orderData.totalCents,
-            expectedCashCents: Math.max(0, origShiftData.expectedCashCents - netCashRefund),
-            updatedAt: serverTimestamp(),
-          });
-          return;
-        }
-      }
-
-      if (activeShiftRef && activeShiftSnap?.exists()) {
+        tx.update(origShiftRef, {
+          refundedCents: origShiftData.refundedCents + breakdown.totalRefundCents,
+          cashRefundedCents: (origShiftData.cashRefundedCents ?? 0) + breakdown.refundCashCents,
+          expectedCashCents: Math.max(0, origShiftData.expectedCashCents - breakdown.refundCashCents),
+          updatedAt: serverTimestamp(),
+        });
+      } else if (activeShiftRef && activeShiftSnap?.exists()) {
         const activeShiftData = activeShiftSnap.data() as Omit<Shift, 'id'>;
         if (activeShiftData.status === 'open') {
           tx.update(activeShiftRef, {
-            refundedCents: activeShiftData.refundedCents + orderData.totalCents,
-            expectedCashCents: Math.max(0, activeShiftData.expectedCashCents - netCashRefund),
+            refundedCents: activeShiftData.refundedCents + breakdown.totalRefundCents,
+            cashRefundedCents: (activeShiftData.cashRefundedCents ?? 0) + breakdown.refundCashCents,
+            expectedCashCents: Math.max(
+              0,
+              activeShiftData.expectedCashCents - breakdown.refundCashCents,
+            ),
             updatedAt: serverTimestamp(),
           });
         }
       }
+
+      if (customerRef && customerSnap?.exists()) {
+        const custData = customerSnap.data() as Omit<Customer, 'id'>;
+        tx.update(customerRef, {
+          pointsBalance: Math.max(0, custData.pointsBalance - breakdown.pointsClawedBack),
+          lifetimeSpendCents: Math.max(0, custData.lifetimeSpendCents - breakdown.totalRefundCents),
+          visitCount: custData.visitCount,
+          lastOrderAt: custData.lastOrderAt ?? null,
+          updatedAt: serverTimestamp(),
+        });
+      }
     });
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('already been refunded') || error.message.includes('no longer exists'))) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('fully refunded') ||
+        error.message.includes('no longer exists') ||
+        error.message.includes('Select at least one'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.UPDATE, orderPath);
+  }
+}
+
+export interface PaginatedOrdersResult {
+  orders: Order[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export async function fetchOrdersPage(
+  storeId: string,
+  cursorDoc: QueryDocumentSnapshot<DocumentData> | null,
+  pageSize = 100,
+): Promise<PaginatedOrdersResult> {
+  const path = `stores/${storeId}/orders`;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { orders: [], lastDoc: null, hasMore: false };
+  }
+  try {
+    const q = cursorDoc
+      ? query(
+          collection(db, path),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorDoc),
+          limit(pageSize + 1),
+        )
+      : query(collection(db, path), orderBy('createdAt', 'desc'), limit(pageSize + 1));
+
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = snap.docs.slice(0, pageSize);
+    return {
+      orders: pageDocs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) })),
+      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      hasMore,
+    };
+  } catch (error) {
+    if (isOfflineNetworkError(error)) {
+      return { orders: [], lastDoc: null, hasMore: false };
+    }
+    handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
@@ -851,4 +1335,214 @@ export async function fetchAnalyticsReportRange(
     shiftsTruncated,
     fromOfflineFallback: false,
   };
+}
+
+const FIRESTORE_BATCH_CHUNK_SIZE = 400;
+
+export interface BulkCatalogImportResult {
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  failedRows: FailedCatalogImportRow[];
+}
+
+function buildSanitizedProductFields(row: ImportPreviewRow) {
+  return {
+    sku: clampText(row.data.sku, SCHEMA_LIMITS.PRODUCT_SKU_MAX),
+    barcode: clampText(row.data.barcode, SCHEMA_LIMITS.PRODUCT_BARCODE_MAX),
+    name: clampText(row.data.name, SCHEMA_LIMITS.PRODUCT_NAME_MAX) || 'Untitled Item',
+    category: clampText(row.data.category, SCHEMA_LIMITS.PRODUCT_CATEGORY_MAX) || 'General',
+    priceCents: Math.min(100000000, Math.max(0, Math.round(row.data.priceCents))),
+    stockQty: Math.min(1000000, Math.max(0, Math.round(row.data.stockQty))),
+    lowStockThreshold: Math.min(100000, Math.max(0, Math.round(row.data.lowStockThreshold))),
+    trackInventory: Boolean(row.data.trackInventory),
+    active: Boolean(row.data.active),
+  };
+}
+
+function toFailedImportRow(row: ImportPreviewRow, errorMsg: string): FailedCatalogImportRow {
+  const fields = buildSanitizedProductFields(row);
+  return {
+    rowNumber: row.rowNumber,
+    action: row.action === 'update' ? 'update' : 'create',
+    sku: fields.sku,
+    barcode: fields.barcode,
+    name: fields.name,
+    category: fields.category,
+    priceCents: fields.priceCents,
+    stockQty: fields.stockQty,
+    lowStockThreshold: fields.lowStockThreshold,
+    trackInventory: fields.trackInventory,
+    active: fields.active,
+    error: errorMsg || 'Batch write failed',
+  };
+}
+
+function recordStructuredFirestoreFailure(
+  error: unknown,
+  opType: OperationType,
+  path: string,
+): string {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  try {
+    handleFirestoreError(error, opType, path);
+  } catch {
+    // handleFirestoreError logs full FirestoreErrorInfo JSON diagnostics before throwing
+  }
+  return rawMessage || 'Firestore write failed';
+}
+
+export async function importCatalogBatch(
+  storeId: string,
+  previewRows: ImportPreviewRow[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<BulkCatalogImportResult> {
+  const collectionPath = `stores/${storeId}/products`;
+  const actionable = previewRows.filter((r) => r.action === 'create' || r.action === 'update');
+  const skippedCount = previewRows.filter((r) => r.action === 'skip').length;
+  let createdCount = 0;
+  let updatedCount = 0;
+  const failedRows: FailedCatalogImportRow[] = [];
+
+  if (actionable.length === 0) {
+    return { createdCount: 0, updatedCount: 0, skippedCount, failedRows };
+  }
+
+  let processed = 0;
+  for (let i = 0; i < actionable.length; i += FIRESTORE_BATCH_CHUNK_SIZE) {
+    const chunk = actionable.slice(i, i + FIRESTORE_BATCH_CHUNK_SIZE);
+    const batch = writeBatch(db);
+    let chunkUpdates = 0;
+    let chunkCreates = 0;
+
+    for (const row of chunk) {
+      const sanitized = buildSanitizedProductFields(row);
+
+      if (row.action === 'update' && row.existingProductId) {
+        const ref = doc(db, 'stores', storeId, 'products', row.existingProductId);
+        batch.update(ref, {
+          ...sanitized,
+          updatedAt: serverTimestamp(),
+        });
+        chunkUpdates += 1;
+      } else {
+        const ref = doc(collection(db, 'stores', storeId, 'products'));
+        batch.set(ref, {
+          ...sanitized,
+          imageUrl: '',
+          modifierGroups: [],
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        chunkCreates += 1;
+      }
+    }
+
+    try {
+      await batch.commit();
+      createdCount += chunkCreates;
+      updatedCount += chunkUpdates;
+      processed += chunk.length;
+      onProgress?.(processed, actionable.length);
+    } catch (chunkError) {
+      // If chunk has only 1 row, capture error directly without a redundant write attempt
+      if (chunk.length === 1) {
+        const row = chunk[0];
+        const rowPath =
+          row.action === 'update' && row.existingProductId
+            ? `${collectionPath}/${row.existingProductId}`
+            : collectionPath;
+        const rowOp =
+          row.action === 'update' && row.existingProductId
+            ? OperationType.UPDATE
+            : OperationType.CREATE;
+        const errMsg = recordStructuredFirestoreFailure(chunkError, rowOp, rowPath);
+        failedRows.push(toFailedImportRow(row, errMsg));
+        processed += 1;
+        onProgress?.(processed, actionable.length);
+        continue;
+      }
+
+      // Isolate failing rows individually so valid rows in the same chunk still commit
+      for (let idx = 0; idx < chunk.length; idx += 1) {
+        const row = chunk[idx];
+        const sanitized = buildSanitizedProductFields(row);
+        const isUpdate = row.action === 'update' && Boolean(row.existingProductId);
+        const rowPath = isUpdate
+          ? `${collectionPath}/${row.existingProductId}`
+          : collectionPath;
+        const rowOp = isUpdate ? OperationType.UPDATE : OperationType.CREATE;
+
+        try {
+          if (isUpdate && row.existingProductId) {
+            await updateDoc(doc(db, 'stores', storeId, 'products', row.existingProductId), {
+              ...sanitized,
+              updatedAt: serverTimestamp(),
+            });
+            updatedCount += 1;
+          } else {
+            const ref = doc(collection(db, 'stores', storeId, 'products'));
+            await setDoc(ref, {
+              ...sanitized,
+              imageUrl: '',
+              modifierGroups: [],
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            createdCount += 1;
+          }
+          processed += 1;
+          onProgress?.(processed, actionable.length);
+        } catch (rowError) {
+          const errMsg = recordStructuredFirestoreFailure(rowError, rowOp, rowPath);
+          failedRows.push(toFailedImportRow(row, errMsg));
+          processed += 1;
+          onProgress?.(processed, actionable.length);
+
+          if (isOfflineNetworkError(rowError)) {
+            for (let rem = idx + 1; rem < chunk.length; rem += 1) {
+              failedRows.push(
+                toFailedImportRow(chunk[rem], 'Network unavailable — upload interrupted'),
+              );
+              processed += 1;
+            }
+            onProgress?.(processed, actionable.length);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  return { createdCount, updatedCount, skippedCount, failedRows };
+}
+
+export async function applyBulkStocktake(
+  storeId: string,
+  adjustments: Array<{ productId: string; newStockQty: number }>,
+  onProgress?: (done: number, total: number) => void,
+): Promise<number> {
+  const path = `stores/${storeId}/products`;
+  if (adjustments.length === 0) return 0;
+
+  try {
+    let processed = 0;
+    for (let i = 0; i < adjustments.length; i += FIRESTORE_BATCH_CHUNK_SIZE) {
+      const chunk = adjustments.slice(i, i + FIRESTORE_BATCH_CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const adj of chunk) {
+        const ref = doc(db, 'stores', storeId, 'products', adj.productId);
+        batch.update(ref, {
+          stockQty: Math.min(1000000, Math.max(0, Math.round(adj.newStockQty))),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      processed += chunk.length;
+      onProgress?.(processed, adjustments.length);
+    }
+    return processed;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
 }

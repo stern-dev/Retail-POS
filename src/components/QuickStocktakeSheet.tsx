@@ -1,0 +1,421 @@
+import React, { useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowLeft, Check, RotateCcw, Search } from 'lucide-react';
+import { Product } from '../types/pos';
+import { computeStocktakeRow, StocktakeMode } from '../lib/catalogImport';
+import { applyBulkStocktake } from '../services/posService';
+
+interface QuickStocktakeSheetProps {
+  storeId: string;
+  products: Product[];
+  isOnline: boolean;
+  onApplied?: (updatedCount: number) => void;
+  onClose: () => void;
+}
+
+type SheetFilter = 'all' | 'low' | 'modified';
+
+export function QuickStocktakeSheet({
+  storeId,
+  products,
+  isOnline,
+  onApplied,
+  onClose,
+}: QuickStocktakeSheetProps) {
+  const [mode, setMode] = useState<StocktakeMode>('count');
+  const [filter, setFilter] = useState<SheetFilter>('all');
+  const [search, setSearch] = useState('');
+  const [inputsById, setInputsById] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const trackedProducts = useMemo(
+    () => products.filter((p) => p.trackInventory),
+    [products],
+  );
+
+  const evaluations = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeStocktakeRow>>();
+    for (const p of trackedProducts) {
+      map.set(
+        p.id,
+        computeStocktakeRow({
+          currentStockQty: p.stockQty,
+          mode,
+          rawInput: inputsById[p.id] ?? '',
+        }),
+      );
+    }
+    return map;
+  }, [trackedProducts, mode, inputsById]);
+
+  const summary = useMemo(() => {
+    let modifiedCount = 0;
+    let invalidCount = 0;
+    let netDelta = 0;
+    const adjustments: Array<{ productId: string; newStockQty: number }> = [];
+
+    for (const p of trackedProducts) {
+      const calc = evaluations.get(p.id);
+      if (!calc) continue;
+      if (!calc.valid) {
+        invalidCount += 1;
+      } else if (calc.hasChange) {
+        modifiedCount += 1;
+        netDelta += calc.delta;
+        adjustments.push({ productId: p.id, newStockQty: calc.newStockQty });
+      }
+    }
+
+    return { modifiedCount, invalidCount, netDelta, adjustments };
+  }, [trackedProducts, evaluations]);
+
+  const visibleProducts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return trackedProducts.filter((p) => {
+      if (filter === 'low' && p.stockQty > p.lowStockThreshold) {
+        return false;
+      }
+      if (filter === 'modified' && !evaluations.get(p.id)?.hasChange) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
+        p.category.toLowerCase().includes(q)
+      );
+    });
+  }, [trackedProducts, filter, search, evaluations]);
+
+  const handleModeSwitch = (nextMode: StocktakeMode) => {
+    if (nextMode === mode) return;
+    setMode(nextMode);
+    setInputsById({});
+    setError(null);
+  };
+
+  const handleRowInput = (productId: string, val: string) => {
+    setInputsById((prev) => ({
+      ...prev,
+      [productId]: val,
+    }));
+  };
+
+  const handleQuickRestock = (product: Product, addUnits: number) => {
+    if (mode === 'restock') {
+      const currentRaw = (inputsById[product.id] ?? '').trim();
+      const currentNum = /^[+-]?\d+$/.test(currentRaw) ? Number.parseInt(currentRaw, 10) : 0;
+      const next = currentNum + addUnits;
+      handleRowInput(product.id, next >= 0 ? `+${next}` : String(next));
+    } else {
+      const currentRaw = (inputsById[product.id] ?? '').trim();
+      const base = /^\d+$/.test(currentRaw) ? Number.parseInt(currentRaw, 10) : product.stockQty;
+      handleRowInput(product.id, String(Math.max(0, base + addUnits)));
+    }
+  };
+
+  const handleKeyAdvance = (e: React.KeyboardEvent<HTMLInputElement>, index: number) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const nextProd = visibleProducts[index + 1];
+    if (nextProd) {
+      inputRefs.current[nextProd.id]?.focus();
+      inputRefs.current[nextProd.id]?.select();
+    }
+  };
+
+  const handleApply = async () => {
+    if (!isOnline || summary.modifiedCount === 0 || summary.invalidCount > 0 || saving) return;
+    setSaving(true);
+    setError(null);
+    setProgress({ done: 0, total: summary.adjustments.length });
+    try {
+      const updated = await applyBulkStocktake(storeId, summary.adjustments, (done, total) => {
+        setProgress({ done, total });
+      });
+      onApplied?.(updated);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to apply stocktake changes.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto p-6 space-y-5">
+      {/* Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg glass-surface border text-xs font-medium text-[#CBD5E1] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Catalog
+          </button>
+          <div>
+            <h1 className="text-xl font-semibold text-[#F1F5F9]">Quick Stocktake & Restock</h1>
+            <p className="text-xs text-[#94A3B8] mt-0.5">
+              {trackedProducts.length} tracked SKUs · Press Enter to step down rows and apply all edits at once.
+            </p>
+          </div>
+        </div>
+
+        {/* Mode Toggle: Counted Qty vs Add / Restock */}
+        <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border">
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('count')}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              mode === 'count'
+                ? 'bg-[#242936] text-amber-300'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            Counted Qty
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('restock')}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+              mode === 'restock'
+                ? 'bg-[#242936] text-sage-300'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            Add / Restock
+          </button>
+        </div>
+      </div>
+
+      {!isOnline && (
+        <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>Offline mode active. Reconnect to save batch stocktake adjustments.</span>
+        </div>
+      )}
+
+      {error && (
+        <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+          {error}
+        </div>
+      )}
+
+      {/* Search, Filter & Action Bar */}
+      <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 flex-1">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search SKU, barcode, or product..."
+              className="w-full pl-10 pr-4 py-2 rounded-lg glass-panel border text-sm text-[#F1F5F9] focus:outline-none focus:border-sage-500"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border overflow-x-auto">
+            {(
+              [
+                { id: 'all', label: `All Tracked (${trackedProducts.length})` },
+                { id: 'low', label: 'Low / Out' },
+                { id: 'modified', label: `Modified (${summary.modifiedCount})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  filter === tab.id
+                    ? 'bg-[#242936] text-sage-300'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 justify-end">
+          <div className="text-xs text-[#94A3B8] flex items-center gap-3">
+            <span>
+              Net variance:{' '}
+              <strong
+                className={`font-mono tabular-nums ${
+                  summary.netDelta > 0
+                    ? 'text-sage-400'
+                    : summary.netDelta < 0
+                      ? 'text-red-400'
+                      : 'text-[#F1F5F9]'
+                }`}
+              >
+                {summary.netDelta > 0 ? `+${summary.netDelta}` : summary.netDelta}
+              </strong>
+            </span>
+            {summary.invalidCount > 0 && (
+              <span className="text-red-400 font-medium">
+                {summary.invalidCount} invalid input{summary.invalidCount === 1 ? '' : 's'}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setInputsById({})}
+            disabled={Object.keys(inputsById).length === 0 || saving}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg glass-surface border text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset
+          </button>
+
+          <button
+            type="button"
+            onClick={handleApply}
+            disabled={!isOnline || summary.modifiedCount === 0 || summary.invalidCount > 0 || saving}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+          >
+            <Check className="w-3.5 h-3.5" />
+            {saving && progress
+              ? `Applying (${progress.done}/${progress.total})...`
+              : `Apply Stocktake (${summary.modifiedCount})`}
+          </button>
+        </div>
+      </div>
+
+      {/* Stocktake Table */}
+      <div className="glass-panel border rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-white/[0.08] text-xs font-medium text-[#94A3B8] glass-inset">
+                <th className="py-3 px-4">SKU</th>
+                <th className="py-3 px-4">Product</th>
+                <th className="py-3 px-4">Category</th>
+                <th className="py-3 px-4 text-right">Current</th>
+                <th className="py-3 px-4">
+                  {mode === 'count' ? 'Counted Qty' : 'Add / Restock (+/-)'}
+                </th>
+                <th className="py-3 px-4 text-right">New Qty</th>
+                <th className="py-3 px-4 text-right">Variance</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#242936] text-sm">
+              {visibleProducts.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-10 text-center text-xs text-[#64748B]">
+                    {trackedProducts.length === 0
+                      ? 'No inventory-tracked SKUs found.'
+                      : 'No products match the current stocktake filter.'}
+                  </td>
+                </tr>
+              ) : (
+                visibleProducts.map((product, idx) => {
+                  const calc = evaluations.get(product.id)!;
+                  const rawVal = inputsById[product.id] ?? '';
+                  return (
+                    <tr
+                      key={product.id}
+                      className={`transition-colors ${
+                        calc.hasChange ? 'bg-amber-500/[0.04]' : 'hover:bg-[#171B23]/60'
+                      }`}
+                    >
+                      <td className="py-2.5 px-4 font-mono text-xs text-[#94A3B8] whitespace-nowrap">
+                        <div>{product.sku}</div>
+                        {product.barcode && (
+                          <div className="text-[11px] text-[#64748B]">{product.barcode}</div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 font-medium text-[#F1F5F9]">{product.name}</td>
+                      <td className="py-2.5 px-4 text-xs text-[#94A3B8] whitespace-nowrap">
+                        {product.category}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#CBD5E1] whitespace-nowrap">
+                        {product.stockQty}
+                      </td>
+                      <td className="py-2.5 px-4 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            ref={(el) => {
+                              inputRefs.current[product.id] = el;
+                            }}
+                            type="text"
+                            inputMode="numeric"
+                            value={rawVal}
+                            onChange={(e) => handleRowInput(product.id, e.target.value)}
+                            onKeyDown={(e) => handleKeyAdvance(e, idx)}
+                            placeholder={mode === 'count' ? String(product.stockQty) : '+0'}
+                            aria-label={
+                              mode === 'count'
+                                ? `Counted quantity for ${product.name}`
+                                : `Restock delta for ${product.name}`
+                            }
+                            className={`w-24 px-2.5 py-1.5 rounded-lg glass-inset border text-xs font-mono tabular-nums text-[#F1F5F9] focus:outline-none ${
+                              !calc.valid
+                                ? 'border-red-500/80'
+                                : calc.hasChange
+                                  ? 'border-amber-500/70'
+                                  : 'focus:border-amber-500'
+                            }`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleQuickRestock(product, 5)}
+                            className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-[11px] font-mono text-[#CBD5E1] hover:border-[#363E52] cursor-pointer"
+                            title="Add 5 units"
+                          >
+                            +5
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickRestock(product, 10)}
+                            className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-[11px] font-mono text-sage-300 hover:border-sage-500/60 cursor-pointer"
+                            title="Add 10 units"
+                          >
+                            +10
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickRestock(product, 24)}
+                            className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-[11px] font-mono text-sage-300 hover:border-sage-500/60 cursor-pointer"
+                            title="Add 24 units"
+                          >
+                            +24
+                          </button>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#F1F5F9] whitespace-nowrap">
+                        {calc.valid ? calc.newStockQty : 'Err'}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs whitespace-nowrap">
+                        {!calc.valid ? (
+                          <span className="text-red-400">Invalid</span>
+                        ) : calc.delta > 0 ? (
+                          <span className="text-sage-400 font-medium">+{calc.delta}</span>
+                        ) : calc.delta < 0 ? (
+                          <span className="text-red-400 font-medium">{calc.delta}</span>
+                        ) : (
+                          <span className="text-[#64748B]">0</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -5,10 +5,22 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { collection, doc, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  DocumentData,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  QueryDocumentSnapshot,
+  where,
+} from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType, testConnection } from './lib/firebase';
 import {
+  Customer,
   Order,
+  ParkedCart,
   Product,
   Shift,
   StaffInvite,
@@ -27,7 +39,12 @@ import {
   saveReconciliations,
   StockReconciliationNotice,
 } from './lib/offlineQueue';
-import { syncQueuedCheckoutTransaction } from './services/posService';
+import { applyOfflineQueueToProducts, applyOfflineQueueToShift } from './lib/offlineQueueCore';
+import {
+  fetchAdditionalProducts,
+  fetchOrdersPage,
+  syncQueuedCheckoutTransaction,
+} from './services/posService';
 import { normalizeEmail } from './services/staffService';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingPage } from './components/LandingPage';
@@ -37,6 +54,7 @@ import { TopBar } from './components/TopBar';
 import { RegisterView } from './components/RegisterView';
 import { InventoryView } from './components/InventoryView';
 import { OrdersView } from './components/OrdersView';
+import { CustomersView } from './components/CustomersView';
 import { AnalyticsShiftsView } from './components/AnalyticsShiftsView';
 import { ShiftModal } from './components/ShiftModal';
 import { StoreSettingsModal } from './components/StoreSettingsModal';
@@ -63,9 +81,20 @@ function PosWorkspace() {
   const [pendingInvitesLoading, setPendingInvitesLoading] = useState(true);
   const [skipInvitesToCreateStore, setSkipInvitesToCreateStore] = useState(false);
 
-  const [products, setProducts] = useState<Product[]>([]);
-  const [orders, setOrders] = useState<Order[]>([]);
+  const [liveProducts, setLiveProducts] = useState<Product[]>([]);
+  const [extraProducts, setExtraProducts] = useState<Product[]>([]);
+  const [liveOrders, setLiveOrders] = useState<Order[]>([]);
+  const [extraOrders, setExtraOrders] = useState<Order[]>([]);
+  const [ordersCursor, setOrdersCursor] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [hasMoreOrders, setHasMoreOrders] = useState(false);
+  const [loadingMoreOrders, setLoadingMoreOrders] = useState(false);
+  const extraOrdersCountRef = useRef(0);
+  extraOrdersCountRef.current = extraOrders.length;
+  const liveOrdersLastDocRef = useRef<QueryDocumentSnapshot<DocumentData> | null>(null);
+
   const [shifts, setShifts] = useState<Shift[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [parkedCarts, setParkedCarts] = useState<ParkedCart[]>([]);
 
   const [offlineQueue, setOfflineQueue] = useState<QueuedOfflineOrder[]>([]);
   const [reconciliations, setReconciliations] = useState<StockReconciliationNotice[]>([]);
@@ -97,9 +126,15 @@ function PosWorkspace() {
         setPendingInvites([]);
         setPendingInvitesLoading(false);
         setSkipInvitesToCreateStore(false);
-        setProducts([]);
-        setOrders([]);
+        setLiveProducts([]);
+        setExtraProducts([]);
+        setLiveOrders([]);
+        setExtraOrders([]);
+        setOrdersCursor(null);
+        setHasMoreOrders(false);
         setShifts([]);
+        setCustomers([]);
+        setParkedCarts([]);
       } else {
         setOwnedStoreLoading(true);
         setAcceptedInviteLoading(true);
@@ -282,18 +317,34 @@ function PosWorkspace() {
 
   useEffect(() => {
     if (!authReady || !uid || !storeId) {
-      setProducts([]);
-      setOrders([]);
+      setLiveProducts([]);
+      setExtraProducts([]);
+      setLiveOrders([]);
+      setExtraOrders([]);
+      setOrdersCursor(null);
+      setHasMoreOrders(false);
+      liveOrdersLastDocRef.current = null;
       setShifts([]);
+      setCustomers([]);
+      setParkedCarts([]);
       return;
     }
+
+    let cancelled = false;
 
     const productsPath = `stores/${storeId}/products`;
     const productsQuery = query(collection(db, productsPath), orderBy('name'), limit(200));
     const unsubProducts = onSnapshot(
       productsQuery,
       (snap) => {
-        setProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) })));
+        setLiveProducts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Product, 'id'>) })));
+        if (snap.docs.length === 200) {
+          void fetchAdditionalProducts(storeId, snap.docs[199]).then((more) => {
+            if (!cancelled) setExtraProducts(more);
+          });
+        } else {
+          setExtraProducts([]);
+        }
       },
       (error) => {
         if (ownedStore) handleFirestoreError(error, OperationType.LIST, productsPath);
@@ -309,7 +360,13 @@ function PosWorkspace() {
     const unsubOrders = onSnapshot(
       ordersQuery,
       (snap) => {
-        setOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) })));
+        setLiveOrders(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) })));
+        const lastDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
+        liveOrdersLastDocRef.current = lastDoc;
+        if (extraOrdersCountRef.current === 0) {
+          setOrdersCursor(lastDoc);
+          setHasMoreOrders(snap.docs.length === 100);
+        }
       },
       (error) => {
         if (ownedStore) handleFirestoreError(error, OperationType.LIST, ordersPath);
@@ -332,12 +389,76 @@ function PosWorkspace() {
       },
     );
 
+    const customersPath = `stores/${storeId}/customers`;
+    const customersQuery = query(collection(db, customersPath), orderBy('name'), limit(500));
+    const unsubCustomers = onSnapshot(
+      customersQuery,
+      (snap) => {
+        setCustomers(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Customer, 'id'>) })));
+      },
+      (error) => {
+        if (ownedStore) handleFirestoreError(error, OperationType.LIST, customersPath);
+      },
+    );
+
+    const parkedPath = `stores/${storeId}/parkedCarts`;
+    const parkedQuery = query(
+      collection(db, parkedPath),
+      orderBy('createdAt', 'desc'),
+      limit(50),
+    );
+    const unsubParked = onSnapshot(
+      parkedQuery,
+      (snap) => {
+        setParkedCarts(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ParkedCart, 'id'>) })));
+      },
+      (error) => {
+        if (ownedStore) handleFirestoreError(error, OperationType.LIST, parkedPath);
+      },
+    );
+
     return () => {
+      cancelled = true;
       unsubProducts();
       unsubOrders();
       unsubShifts();
+      unsubCustomers();
+      unsubParked();
     };
   }, [authReady, uid, storeId, ownedStore]);
+
+  const handleLoadMoreOrders = useCallback(async () => {
+    if (!storeId || !ordersCursor || loadingMoreOrders) return;
+    setLoadingMoreOrders(true);
+    try {
+      const page = await fetchOrdersPage(storeId, ordersCursor, 100);
+      setExtraOrders((prev) => {
+        const seen = new Set(prev.map((o) => o.id));
+        const appended = page.orders.filter((o) => !seen.has(o.id));
+        return [...prev, ...appended];
+      });
+      setOrdersCursor(page.lastDoc);
+      setHasMoreOrders(page.hasMore);
+    } finally {
+      setLoadingMoreOrders(false);
+    }
+  }, [storeId, ordersCursor, loadingMoreOrders]);
+
+  const products = useMemo(() => {
+    if (extraProducts.length === 0) return liveProducts;
+    const seen = new Set(liveProducts.map((p) => p.id));
+    const merged = [...liveProducts];
+    for (const p of extraProducts) {
+      if (!seen.has(p.id)) merged.push(p);
+    }
+    return merged.sort((a, b) => a.name.localeCompare(b.name));
+  }, [liveProducts, extraProducts]);
+
+  const orders = useMemo(() => {
+    if (extraOrders.length === 0) return liveOrders;
+    const seen = new Set(liveOrders.map((o) => o.id));
+    return [...liveOrders, ...extraOrders.filter((o) => !seen.has(o.id))];
+  }, [liveOrders, extraOrders]);
 
   const activeShift = useMemo(() => {
     return shifts.find((s) => s.status === 'open') || null;
@@ -415,24 +536,10 @@ function PosWorkspace() {
     }
   }, [storeId]);
 
-  const displayProducts = useMemo(() => {
-    if (offlineQueue.length === 0) return products;
-    const pendingSoldByProduct = new Map<string, number>();
-    for (const q of offlineQueue) {
-      for (const item of q.payload.items) {
-        pendingSoldByProduct.set(
-          item.productId,
-          (pendingSoldByProduct.get(item.productId) || 0) + item.qty,
-        );
-      }
-    }
-    return products.map((p) => {
-      if (!p.trackInventory) return p;
-      const sold = pendingSoldByProduct.get(p.id) || 0;
-      if (sold === 0) return p;
-      return { ...p, stockQty: Math.max(0, p.stockQty - sold) };
-    });
-  }, [products, offlineQueue]);
+  const displayProducts = useMemo(
+    () => applyOfflineQueueToProducts(products, offlineQueue),
+    [products, offlineQueue],
+  );
 
   const displayOrders = useMemo(() => {
     if (offlineQueue.length === 0) return orders;
@@ -440,31 +547,10 @@ function PosWorkspace() {
     return [...pendingOrders, ...orders];
   }, [orders, offlineQueue]);
 
-  const displayActiveShift = useMemo(() => {
-    if (!activeShift || offlineQueue.length === 0) return activeShift;
-    let cashAdded = 0;
-    let cardAdded = 0;
-    let taxAdded = 0;
-    let tipAdded = 0;
-    let countAdded = 0;
-    for (const q of offlineQueue) {
-      const netCash = Math.max(0, q.payload.totalCents - q.payload.cardPaidCents);
-      cashAdded += netCash;
-      cardAdded += Math.max(0, q.payload.cardPaidCents);
-      taxAdded += Math.max(0, Math.round(q.payload.taxCents));
-      tipAdded += Math.max(0, Math.round(q.payload.tipCents));
-      countAdded += 1;
-    }
-    return {
-      ...activeShift,
-      cashSalesCents: activeShift.cashSalesCents + cashAdded,
-      cardSalesCents: activeShift.cardSalesCents + cardAdded,
-      taxCollectedCents: activeShift.taxCollectedCents + taxAdded,
-      tipsCollectedCents: activeShift.tipsCollectedCents + tipAdded,
-      orderCount: activeShift.orderCount + countAdded,
-      expectedCashCents: activeShift.expectedCashCents + cashAdded,
-    };
-  }, [activeShift, offlineQueue]);
+  const displayActiveShift = useMemo(
+    () => applyOfflineQueueToShift(activeShift, offlineQueue),
+    [activeShift, offlineQueue],
+  );
 
   const displayShifts = useMemo(() => {
     if (!displayActiveShift || offlineQueue.length === 0) return shifts;
@@ -514,6 +600,7 @@ function PosWorkspace() {
 
   const cashierName = user.displayName || user.email || 'Cashier';
   const canManageCatalog = userRole !== 'cashier';
+  const canManageCustomers = userRole !== 'cashier';
   const canRefund = userRole !== 'cashier';
   const canAccessSettings = userRole !== 'cashier';
 
@@ -538,6 +625,8 @@ function PosWorkspace() {
           <RegisterView
             store={store}
             products={displayProducts}
+            customers={customers}
+            parkedCarts={parkedCarts}
             activeShift={displayActiveShift}
             cashierUid={user.uid}
             cashierName={cashierName}
@@ -549,14 +638,27 @@ function PosWorkspace() {
           />
         )}
         {activeTab === 'inventory' && canManageCatalog && (
-          <InventoryView store={store} products={displayProducts} />
+          <InventoryView store={store} products={displayProducts} isOnline={isOnline} />
         )}
         {activeTab === 'orders' && (
           <OrdersView
             store={store}
             orders={displayOrders}
             activeShift={displayActiveShift}
+            staffUid={user.uid}
+            staffName={cashierName}
             canRefund={canRefund}
+            hasMoreOrders={hasMoreOrders}
+            loadingMoreOrders={loadingMoreOrders}
+            onLoadMoreOrders={() => void handleLoadMoreOrders()}
+          />
+        )}
+        {activeTab === 'customers' && (
+          <CustomersView
+            store={store}
+            customers={customers}
+            canManageCustomers={canManageCustomers}
+            isOnline={isOnline}
           />
         )}
         {activeTab === 'analytics' && canManageCatalog && (
@@ -587,6 +689,7 @@ function PosWorkspace() {
           activeShift={displayActiveShift}
           cashierUid={user.uid}
           cashierName={cashierName}
+          isOnline={isOnline}
           onClose={() => setShowShiftModal(false)}
         />
       )}

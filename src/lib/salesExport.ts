@@ -230,22 +230,52 @@ export function buildAccountingReportData(
   for (const order of orders) {
     if (order.status === 'refunded') {
       refundedCount += 1;
-      refundedCents += order.totalCents;
+      refundedCents += order.refundedCents ?? order.totalCents;
       continue;
     }
 
     completedCount += 1;
-    grossSalesCents += order.subtotalCents;
-    discountCents += order.discountCents;
-    const orderNet = Math.max(0, order.subtotalCents - order.discountCents);
-    netSalesCents += orderNet;
-    taxCents += order.taxCents;
-    tipCents += order.tipCents;
-    totalCollectedCents += order.totalCents;
-    cardTotalCents += order.cardPaidCents;
-    cashTotalCents += Math.max(0, order.totalCents - order.cardPaidCents);
+    const orderRefunded = Math.max(0, order.refundedCents ?? 0);
+    const orderRefundedCard = Math.max(0, order.refundedCardCents ?? 0);
+    const orderRefundedCash = Math.max(0, order.refundedCashCents ?? 0);
+    refundedCents += orderRefunded;
+
+    const origExTip = Math.max(0, order.totalCents - order.tipCents);
+    let orderGrossKept = order.subtotalCents;
+    let orderDiscountKept = order.discountCents;
+    let orderNetKept = Math.max(0, order.subtotalCents - order.discountCents);
+    let orderTaxKept = order.taxCents;
+    let orderTipKept = order.tipCents;
+
+    if (order.status === 'partially_refunded' && orderRefunded > 0) {
+      if (origExTip > 0 && orderRefunded <= origExTip) {
+        const keptRatio = Math.max(0, origExTip - orderRefunded) / origExTip;
+        orderGrossKept = Math.round(order.subtotalCents * keptRatio);
+        orderDiscountKept = Math.round(order.discountCents * keptRatio);
+        orderNetKept = Math.max(0, orderGrossKept - orderDiscountKept);
+        orderTaxKept = Math.max(0, origExTip - orderRefunded - orderNetKept);
+      } else {
+        orderGrossKept = 0;
+        orderDiscountKept = 0;
+        orderNetKept = 0;
+        orderTaxKept = 0;
+        orderTipKept = Math.max(0, order.totalCents - orderRefunded);
+      }
+    }
+
+    grossSalesCents += orderGrossKept;
+    discountCents += orderDiscountKept;
+    netSalesCents += orderNetKept;
+    taxCents += orderTaxKept;
+    tipCents += orderTipKept;
+    totalCollectedCents += Math.max(0, order.totalCents - orderRefunded);
+    cardTotalCents += Math.max(0, order.cardPaidCents - orderRefundedCard);
+    cashTotalCents += Math.max(0, order.totalCents - order.cardPaidCents - orderRefundedCash);
 
     for (const item of order.items) {
+      const netQty = Math.max(0, item.qty - (item.returnedQty ?? 0));
+      if (netQty <= 0) continue;
+      const netLineCents = item.unitPriceCents * netQty;
       const key = item.sku || item.productId || item.name;
       const existing = productMap.get(key) || {
         sku: item.sku,
@@ -253,8 +283,8 @@ export function buildAccountingReportData(
         qty: 0,
         revenueCents: 0,
       };
-      existing.qty += item.qty;
-      existing.revenueCents += item.lineTotalCents;
+      existing.qty += netQty;
+      existing.revenueCents += netLineCents;
       productMap.set(key, existing);
     }
   }
@@ -364,6 +394,7 @@ function buildWorkbookSheets(data: AccountingReportData) {
     'Date & Time',
     'Status',
     'Cashier',
+    'Customer',
     'Payment Method',
     'Items',
     `Gross Subtotal (${cur})`,
@@ -373,6 +404,7 @@ function buildWorkbookSheets(data: AccountingReportData) {
     `Tax (${cur})`,
     `Tip (${cur})`,
     `Order Total (${cur})`,
+    `Refunded (${cur})`,
     `Card Paid (${cur})`,
     `Cash Tendered (${cur})`,
     `Change Due (${cur})`,
@@ -382,11 +414,18 @@ function buildWorkbookSheets(data: AccountingReportData) {
   const orderRows: Array<Array<string | number>> = data.orders.map((order) => {
     const itemCount = order.items.reduce((sum, item) => sum + item.qty, 0);
     const netTaxable = Math.max(0, order.subtotalCents - order.discountCents);
+    const statusLabel =
+      order.status === 'refunded'
+        ? 'Refunded'
+        : order.status === 'partially_refunded'
+          ? 'Partial Return'
+          : 'Completed';
     return [
       sanitizeText(order.receiptNumber),
       formatTsForExport(order.createdAt),
-      order.status === 'refunded' ? 'Refunded' : 'Completed',
+      statusLabel,
       sanitizeText(order.cashierName),
+      sanitizeText(order.customerName || ''),
       order.paymentMethod.toUpperCase(),
       itemCount,
       centsToAmount(order.subtotalCents),
@@ -396,6 +435,7 @@ function buildWorkbookSheets(data: AccountingReportData) {
       centsToAmount(order.taxCents),
       centsToAmount(order.tipCents),
       centsToAmount(order.totalCents),
+      centsToAmount(order.refundedCents ?? 0),
       centsToAmount(order.cardPaidCents),
       centsToAmount(order.cashTenderedCents),
       centsToAmount(order.changeDueCents),
@@ -410,6 +450,7 @@ function buildWorkbookSheets(data: AccountingReportData) {
     'SKU',
     'Product Name',
     'Qty',
+    'Returned Qty',
     `Unit Price (${cur})`,
     'Modifiers',
     `Line Total (${cur})`,
@@ -419,7 +460,12 @@ function buildWorkbookSheets(data: AccountingReportData) {
   const lineItemRows: Array<Array<string | number>> = [];
   for (const order of data.orders) {
     const dateStr = formatTsForExport(order.createdAt);
-    const statusStr = order.status === 'refunded' ? 'Refunded' : 'Completed';
+    const statusStr =
+      order.status === 'refunded'
+        ? 'Refunded'
+        : order.status === 'partially_refunded'
+          ? 'Partial Return'
+          : 'Completed';
     for (const item of order.items) {
       const modStr = item.selectedModifiers
         .map((m) => `${m.groupName}: ${m.optionLabel}`)
@@ -431,6 +477,7 @@ function buildWorkbookSheets(data: AccountingReportData) {
         sanitizeText(item.sku),
         sanitizeText(item.name),
         item.qty,
+        item.returnedQty ?? 0,
         centsToAmount(item.unitPriceCents),
         sanitizeText(modStr),
         centsToAmount(item.lineTotalCents),
@@ -465,9 +512,12 @@ function buildWorkbookSheets(data: AccountingReportData) {
     `Opening Cash (${cur})`,
     `Cash Sales (${cur})`,
     `Card Sales (${cur})`,
+    `Paid In (${cur})`,
+    `Paid Out (${cur})`,
     `Tax Collected (${cur})`,
     `Tips Collected (${cur})`,
     `Refunded (${cur})`,
+    `Cash Refunded (${cur})`,
     `Expected Cash (${cur})`,
     `Counted Cash (${cur})`,
     `Variance (${cur})`,
@@ -484,9 +534,12 @@ function buildWorkbookSheets(data: AccountingReportData) {
     centsToAmount(s.openingCashCents),
     centsToAmount(s.cashSalesCents),
     centsToAmount(s.cardSalesCents),
+    centsToAmount(s.paidInCents ?? 0),
+    centsToAmount(s.paidOutCents ?? 0),
     centsToAmount(s.taxCollectedCents),
     centsToAmount(s.tipsCollectedCents),
     centsToAmount(s.refundedCents),
+    centsToAmount(s.cashRefundedCents ?? 0),
     centsToAmount(s.expectedCashCents),
     s.status === 'closed' ? centsToAmount(s.countedCashCents) : '',
     s.status === 'closed' ? centsToAmount(s.varianceCents) : '',
@@ -552,11 +605,11 @@ export function downloadSalesExcelReport(data: AccountingReportData, fileSlug: s
   XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
 
   const ordersSheet = XLSX.utils.aoa_to_sheet(orderTable);
-  applyColumnWidthsAndFormats(ordersSheet, orderTable, [6, 7, 8, 10, 11, 12, 13, 14, 15]);
+  applyColumnWidthsAndFormats(ordersSheet, orderTable, [7, 8, 9, 11, 12, 13, 14, 15, 16, 17]);
   XLSX.utils.book_append_sheet(wb, ordersSheet, 'Orders');
 
   const lineItemsSheet = XLSX.utils.aoa_to_sheet(lineItemTable);
-  applyColumnWidthsAndFormats(lineItemsSheet, lineItemTable, [6, 8]);
+  applyColumnWidthsAndFormats(lineItemsSheet, lineItemTable, [7, 9]);
   XLSX.utils.book_append_sheet(wb, lineItemsSheet, 'Line Items');
 
   const productsSheet = XLSX.utils.aoa_to_sheet(productTable);
@@ -564,7 +617,11 @@ export function downloadSalesExcelReport(data: AccountingReportData, fileSlug: s
   XLSX.utils.book_append_sheet(wb, productsSheet, 'Product Totals');
 
   const shiftsSheet = XLSX.utils.aoa_to_sheet(shiftTable);
-  applyColumnWidthsAndFormats(shiftsSheet, shiftTable, [6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  applyColumnWidthsAndFormats(
+    shiftsSheet,
+    shiftTable,
+    [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+  );
   XLSX.utils.book_append_sheet(wb, shiftsSheet, 'Shifts');
 
   const filename = buildFilename(data.storeName, fileSlug, 'xlsx');

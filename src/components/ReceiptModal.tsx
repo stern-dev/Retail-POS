@@ -44,7 +44,11 @@ export function ReceiptModal({ order, store, onClose }: ReceiptModalProps) {
           <div>
             <h2 className="text-base font-semibold text-[#F1F5F9]">Receipt {order.receiptNumber}</h2>
             <p className="text-xs text-[#94A3B8]">
-              {order.status === 'refunded' ? 'Refunded Order' : 'Payment Confirmed'}
+              {order.status === 'refunded'
+                ? 'Refunded Order'
+                : order.status === 'partially_refunded'
+                  ? 'Partially Refunded'
+                  : 'Payment Confirmed'}
             </p>
           </div>
           <button

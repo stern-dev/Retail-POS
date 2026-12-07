@@ -2,7 +2,7 @@
   "entities": {
     "Store": {
       "title": "Store",
-      "description": "Retail boutique store profile, tax defaults, and receipt configuration.",
+      "description": "Retail boutique store profile, tax defaults, loyalty rules, and receipt configuration.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -105,6 +105,22 @@
         "receiptShowWebsite": {
           "type": "boolean",
           "description": "Whether to show the store website on receipts."
+        },
+        "loyaltyEnabled": {
+          "type": "boolean",
+          "description": "Whether customer loyalty points earn & redeem is active."
+        },
+        "loyaltyPointsPerUnit": {
+          "type": "integer",
+          "description": "Points earned per currency unit spent (0 to 100)."
+        },
+        "loyaltyRedeemPointsBlock": {
+          "type": "integer",
+          "description": "Points block required per reward redemption (1 to 100000)."
+        },
+        "loyaltyRedeemValueCents": {
+          "type": "integer",
+          "description": "Reward discount value in cents per redeemed block (0 to 1000000)."
         },
         "seededStarterCatalog": {
           "type": "boolean",
@@ -220,7 +236,7 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Completed or refunded retail point-of-sale transaction.",
+      "description": "Completed, partially refunded, or fully refunded retail POS transaction.",
       "type": "object",
       "properties": {
         "receiptNumber": {
@@ -247,7 +263,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["completed", "refunded"]
+          "enum": ["completed", "partially_refunded", "refunded"]
         },
         "items": {
           "type": "array",
@@ -275,6 +291,27 @@
           "type": "string",
           "minLength": 0,
           "maxLength": 300
+        },
+        "customerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "loyaltyPointsEarned": { "type": "integer" },
+        "loyaltyPointsRedeemed": { "type": "integer" },
+        "loyaltyDiscountCents": { "type": "integer" },
+        "refundedCents": { "type": "integer" },
+        "refundedCashCents": { "type": "integer" },
+        "refundedCardCents": { "type": "integer" },
+        "refundEvents": {
+          "type": "array",
+          "description": "Bounded list (max 30) of itemized return logs."
         },
         "createdAt": {
           "type": "string",
@@ -311,7 +348,7 @@
     },
     "Shift": {
       "title": "Shift",
-      "description": "Register cash drawer shift with opening float, sales totals, and closing reconciliation.",
+      "description": "Register cash drawer shift with opening float, paid-in/out drops, sales totals, and closing reconciliation.",
       "type": "object",
       "properties": {
         "cashierUid": {
@@ -333,6 +370,9 @@
         "cashSalesCents": { "type": "integer" },
         "cardSalesCents": { "type": "integer" },
         "refundedCents": { "type": "integer" },
+        "cashRefundedCents": { "type": "integer" },
+        "paidInCents": { "type": "integer" },
+        "paidOutCents": { "type": "integer" },
         "taxCollectedCents": { "type": "integer" },
         "tipsCollectedCents": { "type": "integer" },
         "orderCount": { "type": "integer" },
@@ -374,6 +414,171 @@
         "notes",
         "openedAt",
         "closedAt",
+        "updatedAt"
+      ]
+    },
+    "ShiftCashEvent": {
+      "title": "ShiftCashEvent",
+      "description": "Immutable cash drawer paid-in or paid-out drop log entry attached to a shift.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["paid_in", "paid_out"]
+        },
+        "amountCents": { "type": "integer" },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "staffUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "type",
+        "amountCents",
+        "reason",
+        "staffUid",
+        "staffName",
+        "createdAt"
+      ]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Retail customer CRM profile with loyalty points balance and cumulative spend.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "pointsBalance": { "type": "integer" },
+        "lifetimeSpendCents": { "type": "integer" },
+        "visitCount": { "type": "integer" },
+        "lastOrderAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "phone",
+        "email",
+        "notes",
+        "pointsBalance",
+        "lifetimeSpendCents",
+        "visitCount",
+        "lastOrderAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ParkedCart": {
+      "title": "ParkedCart",
+      "description": "Temporarily held open register ticket synced across store devices.",
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "cashierUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cashierName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1 to 100) of cart items."
+        },
+        "discountType": {
+          "type": "string",
+          "enum": ["none", "percent", "fixed"]
+        },
+        "discountValue": { "type": "number" },
+        "taxExempt": { "type": "boolean" },
+        "orderNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "customerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "label",
+        "cashierUid",
+        "cashierName",
+        "items",
+        "discountType",
+        "discountValue",
+        "taxExempt",
+        "orderNote",
+        "customerId",
+        "customerName",
+        "createdAt",
         "updatedAt"
       ]
     },
@@ -518,6 +723,18 @@
     "/stores/{storeId}/shifts/{shiftId}": {
       "schema": { "$ref": "#/entities/Shift" },
       "description": "Register cash drawer shifts for a store."
+    },
+    "/stores/{storeId}/shifts/{shiftId}/cashEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/ShiftCashEvent" },
+      "description": "Immutable cash drawer paid-in / paid-out log entries for a shift."
+    },
+    "/stores/{storeId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer profiles, loyalty points, and spend summaries for a store."
+    },
+    "/stores/{storeId}/parkedCarts/{cartId}": {
+      "schema": { "$ref": "#/entities/ParkedCart" },
+      "description": "Held open register carts shared across store devices."
     },
     "/stores/{storeId}/staff/{memberUid}": {
       "schema": { "$ref": "#/entities/StoreStaffMember" },

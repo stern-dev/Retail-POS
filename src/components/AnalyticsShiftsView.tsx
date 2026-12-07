@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, Loader2 } from 'lucide-react';
-import { Order, Product, Shift, Store } from '../types/pos';
+import { Download, Loader2, Wallet, X } from 'lucide-react';
+import { collection, getDocs, limit, orderBy, query } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { Order, Product, Shift, ShiftCashEvent, Store } from '../types/pos';
 import { formatCents, formatTimestamp } from '../lib/format';
 import { getCategoryAccentStyle } from '../lib/themeAccents';
 import { fetchAnalyticsReportRange } from '../services/posService';
@@ -47,6 +49,41 @@ export function AnalyticsShiftsView({
   const [rangeLoading, setRangeLoading] = useState(false);
   const [rangeError, setRangeError] = useState<string | null>(null);
   const [showExportModal, setShowExportModal] = useState(false);
+
+  const [inspectedShift, setInspectedShift] = useState<Shift | null>(null);
+  const [inspectedEvents, setInspectedEvents] = useState<ShiftCashEvent[]>([]);
+  const [inspectedEventsLoading, setInspectedEventsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!inspectedShift) {
+      setInspectedEvents([]);
+      return;
+    }
+    let cancelled = false;
+    setInspectedEventsLoading(true);
+    const q = query(
+      collection(db, 'stores', store.id, 'shifts', inspectedShift.id, 'cashEvents'),
+      orderBy('createdAt', 'desc'),
+      limit(50),
+    );
+    void getDocs(q)
+      .then((snap) => {
+        if (!cancelled) {
+          setInspectedEvents(
+            snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ShiftCashEvent, 'id'>) })),
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setInspectedEvents([]);
+      })
+      .finally(() => {
+        if (!cancelled) setInspectedEventsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [store.id, inspectedShift]);
 
   const activeRangeSpec = useMemo(() => {
     if (scope === 'month') {
@@ -189,28 +226,59 @@ export function AnalyticsShiftsView({
 
     for (const order of scopedOrders) {
       if (order.status === 'refunded') {
-        refundedCents += order.totalCents;
+        refundedCents += order.refundedCents ?? order.totalCents;
         continue;
       }
       completedCount += 1;
-      grossSalesCents += order.subtotalCents;
-      netSalesCents += Math.max(0, order.subtotalCents - order.discountCents);
-      taxCents += order.taxCents;
-      tipCents += order.tipCents;
-      const orderCard = order.cardPaidCents;
-      const orderCash = Math.max(0, order.totalCents - order.cardPaidCents);
+      const orderRefunded = Math.max(0, order.refundedCents ?? 0);
+      const orderRefundedCard = Math.max(0, order.refundedCardCents ?? 0);
+      const orderRefundedCash = Math.max(0, order.refundedCashCents ?? 0);
+      refundedCents += orderRefunded;
+
+      const origExTip = Math.max(0, order.totalCents - order.tipCents);
+      let orderGrossKept = order.subtotalCents;
+      let orderDiscountKept = order.discountCents;
+      let orderNetKept = Math.max(0, order.subtotalCents - order.discountCents);
+      let orderTaxKept = order.taxCents;
+      let orderTipKept = order.tipCents;
+
+      if (order.status === 'partially_refunded' && orderRefunded > 0) {
+        if (origExTip > 0 && orderRefunded <= origExTip) {
+          const keptRatio = Math.max(0, origExTip - orderRefunded) / origExTip;
+          orderGrossKept = Math.round(order.subtotalCents * keptRatio);
+          orderDiscountKept = Math.round(order.discountCents * keptRatio);
+          orderNetKept = Math.max(0, orderGrossKept - orderDiscountKept);
+          orderTaxKept = Math.max(0, origExTip - orderRefunded - orderNetKept);
+        } else {
+          orderGrossKept = 0;
+          orderDiscountKept = 0;
+          orderNetKept = 0;
+          orderTaxKept = 0;
+          orderTipKept = Math.max(0, order.totalCents - orderRefunded);
+        }
+      }
+
+      grossSalesCents += orderGrossKept;
+      netSalesCents += orderNetKept;
+      taxCents += orderTaxKept;
+      tipCents += orderTipKept;
+      const orderCard = Math.max(0, order.cardPaidCents - orderRefundedCard);
+      const orderCash = Math.max(0, order.totalCents - order.cardPaidCents - orderRefundedCash);
       cardTotalCents += orderCard;
       cashTotalCents += orderCash;
 
       if (order.createdAt) {
         const h = order.createdAt.toDate().getHours();
         const bucketIdx = Math.min(13, Math.max(0, h - 8));
-        hourlyBuckets[bucketIdx].totalCents += order.totalCents;
+        hourlyBuckets[bucketIdx].totalCents += Math.max(0, order.totalCents - orderRefunded);
         hourlyBuckets[bucketIdx].cardCents += orderCard;
         hourlyBuckets[bucketIdx].cashCents += orderCash;
       }
 
       for (const item of order.items) {
+        const netQty = Math.max(0, item.qty - (item.returnedQty ?? 0));
+        if (netQty <= 0) continue;
+        const netLineCents = item.unitPriceCents * netQty;
         const category = categoryByProductId.get(item.productId) || 'General';
         const existing = itemTotals.get(item.productId) || {
           name: item.name,
@@ -219,11 +287,11 @@ export function AnalyticsShiftsView({
           qty: 0,
           revenueCents: 0,
         };
-        existing.qty += item.qty;
-        existing.revenueCents += item.lineTotalCents;
+        existing.qty += netQty;
+        existing.revenueCents += netLineCents;
         itemTotals.set(item.productId, existing);
 
-        categoryTotals.set(category, (categoryTotals.get(category) || 0) + item.lineTotalCents);
+        categoryTotals.set(category, (categoryTotals.get(category) || 0) + netLineCents);
       }
     }
 
@@ -657,14 +725,16 @@ export function AnalyticsShiftsView({
         </div>
 
         <div className="glass-panel border rounded-xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-white/[0.08]">
+          <div className="px-5 py-3.5 border-b border-white/[0.08] flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-[#F1F5F9]">Shift History &amp; Drawer Audit</h2>
+            <span className="text-[11px] text-[#64748B]">Click a shift for drawer log</span>
           </div>
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-white/[0.08] text-[#94A3B8] glass-inset">
                 <th className="py-2.5 px-4">Opened</th>
                 <th className="py-2.5 px-4">Status</th>
+                <th className="py-2.5 px-4 text-right">In / Out</th>
                 <th className="py-2.5 px-4 text-right">Orders</th>
                 <th className="py-2.5 px-4 text-right">Variance</th>
               </tr>
@@ -672,46 +742,234 @@ export function AnalyticsShiftsView({
             <tbody className="divide-y divide-[#242936]">
               {scopedShifts.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-8 text-center text-[#64748B]">
+                  <td colSpan={5} className="py-8 text-center text-[#64748B]">
                     No shifts logged in this period.
                   </td>
                 </tr>
               ) : (
-                scopedShifts.map((shift) => (
-                  <tr key={shift.id}>
-                    <td className="py-2.5 px-4">
-                      <p className="text-[#F1F5F9]">{formatTimestamp(shift.openedAt)}</p>
-                      <p className="text-[11px] text-[#64748B]">{shift.cashierName}</p>
-                    </td>
-                    <td className="py-2.5 px-4 capitalize">
-                      {shift.status === 'open' ? (
-                        <span className="text-sage-400 font-medium">Open</span>
-                      ) : (
-                        <span className="text-[#94A3B8]">Closed</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#CBD5E1]">
-                      {shift.orderCount}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums">
-                      {shift.status === 'open' ? (
-                        <span className="text-[#64748B]">Active</span>
-                      ) : shift.varianceCents === 0 ? (
-                        <span className="text-sage-400">0.00</span>
-                      ) : (
-                        <span className={shift.varianceCents > 0 ? 'text-amber-400' : 'text-red-400'}>
-                          {shift.varianceCents > 0 ? '+' : ''}
-                          {formatCents(shift.varianceCents, store.currencySymbol)}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))
+                scopedShifts.map((shift) => {
+                  const pIn = shift.paidInCents ?? 0;
+                  const pOut = shift.paidOutCents ?? 0;
+                  return (
+                    <tr
+                      key={shift.id}
+                      onClick={() => setInspectedShift(shift)}
+                      className="hover:bg-[#171B23]/70 transition-colors cursor-pointer"
+                    >
+                      <td className="py-2.5 px-4">
+                        <p className="text-[#F1F5F9]">{formatTimestamp(shift.openedAt)}</p>
+                        <p className="text-[11px] text-[#64748B]">{shift.cashierName}</p>
+                      </td>
+                      <td className="py-2.5 px-4 capitalize">
+                        {shift.status === 'open' ? (
+                          <span className="text-sage-400 font-medium">Open</span>
+                        ) : (
+                          <span className="text-[#94A3B8]">Closed</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[11px]">
+                        {pIn > 0 || pOut > 0 ? (
+                          <span className="text-[#CBD5E1]">
+                            {pIn > 0 && (
+                              <span className="text-sage-400">
+                                +{formatCents(pIn, store.currencySymbol)}
+                              </span>
+                            )}
+                            {pIn > 0 && pOut > 0 && ' / '}
+                            {pOut > 0 && (
+                              <span className="text-terracotta-300">
+                                -{formatCents(pOut, store.currencySymbol)}
+                              </span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-[#64748B]">—</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#CBD5E1]">
+                        {shift.orderCount}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums">
+                        {shift.status === 'open' ? (
+                          <span className="text-[#64748B]">Active</span>
+                        ) : shift.varianceCents === 0 ? (
+                          <span className="text-sage-400">0.00</span>
+                        ) : (
+                          <span className={shift.varianceCents > 0 ? 'text-amber-400' : 'text-red-400'}>
+                            {shift.varianceCents > 0 ? '+' : ''}
+                            {formatCents(shift.varianceCents, store.currencySymbol)}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {inspectedShift && (
+        <div className="fixed inset-0 z-50 glass-backdrop flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-lg glass-modal border rounded-xl overflow-hidden my-auto">
+            <div className="px-6 py-4 border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Wallet className="w-4 h-4 text-amber-400" />
+                <div>
+                  <h2 className="text-base font-semibold text-[#F1F5F9]">Shift Drawer Audit</h2>
+                  <p className="text-xs text-[#94A3B8]">
+                    {inspectedShift.cashierName} · Opened {formatTimestamp(inspectedShift.openedAt)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedShift(null)}
+                className="p-2 rounded-lg text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
+                aria-label="Close shift audit"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
+              <div className="p-4 rounded-xl glass-inset border space-y-2 text-xs">
+                <div className="flex justify-between text-[#94A3B8]">
+                  <span>Opening Float</span>
+                  <span className="font-mono tabular-nums text-[#F1F5F9]">
+                    {formatCents(inspectedShift.openingCashCents, store.currencySymbol)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-[#94A3B8]">
+                  <span>Cash Sales</span>
+                  <span className="font-mono tabular-nums text-[#F1F5F9]">
+                    {formatCents(inspectedShift.cashSalesCents, store.currencySymbol)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-[#94A3B8]">
+                  <span>Card Sales</span>
+                  <span className="font-mono tabular-nums text-[#F1F5F9]">
+                    {formatCents(inspectedShift.cardSalesCents, store.currencySymbol)}
+                  </span>
+                </div>
+                {(inspectedShift.paidInCents ?? 0) > 0 && (
+                  <div className="flex justify-between text-sage-400">
+                    <span>Paid In</span>
+                    <span className="font-mono tabular-nums">
+                      +{formatCents(inspectedShift.paidInCents ?? 0, store.currencySymbol)}
+                    </span>
+                  </div>
+                )}
+                {(inspectedShift.paidOutCents ?? 0) > 0 && (
+                  <div className="flex justify-between text-terracotta-300">
+                    <span>Paid Out / Drops</span>
+                    <span className="font-mono tabular-nums">
+                      -{formatCents(inspectedShift.paidOutCents ?? 0, store.currencySymbol)}
+                    </span>
+                  </div>
+                )}
+                {(inspectedShift.cashRefundedCents ?? 0) > 0 && (
+                  <div className="flex justify-between text-red-400">
+                    <span>Cash Refunds</span>
+                    <span className="font-mono tabular-nums">
+                      -{formatCents(inspectedShift.cashRefundedCents ?? 0, store.currencySymbol)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between pt-2 border-t border-white/10 font-semibold text-[#F1F5F9]">
+                  <span>Expected Cash</span>
+                  <span className="font-mono tabular-nums">
+                    {formatCents(inspectedShift.expectedCashCents, store.currencySymbol)}
+                  </span>
+                </div>
+                {inspectedShift.status === 'closed' && (
+                  <>
+                    <div className="flex justify-between text-[#94A3B8]">
+                      <span>Counted Cash</span>
+                      <span className="font-mono tabular-nums text-[#F1F5F9]">
+                        {formatCents(inspectedShift.countedCashCents, store.currencySymbol)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between font-medium">
+                      <span className="text-[#94A3B8]">Variance</span>
+                      <span
+                        className={`font-mono tabular-nums ${
+                          inspectedShift.varianceCents === 0
+                            ? 'text-sage-400'
+                            : inspectedShift.varianceCents > 0
+                              ? 'text-amber-400'
+                              : 'text-red-400'
+                        }`}
+                      >
+                        {inspectedShift.varianceCents > 0 ? '+' : ''}
+                        {formatCents(inspectedShift.varianceCents, store.currencySymbol)}
+                      </span>
+                    </div>
+                  </>
+                )}
+                {inspectedShift.notes && (
+                  <p className="pt-2 border-t border-white/10 text-[#CBD5E1]">
+                    Notes: {inspectedShift.notes}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+                    Paid-In / Paid-Out Log
+                  </h3>
+                  {inspectedEventsLoading && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#94A3B8]" />
+                  )}
+                </div>
+                <div className="rounded-lg glass-inset border divide-y divide-white/[0.08]">
+                  {inspectedEvents.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-[#64748B]">
+                      {inspectedEventsLoading
+                        ? 'Loading drawer events...'
+                        : 'No mid-shift cash adjustments logged.'}
+                    </p>
+                  ) : (
+                    inspectedEvents.map((evt) => (
+                      <div
+                        key={evt.id}
+                        className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[#F1F5F9]">{evt.reason}</p>
+                          <p className="text-[11px] text-[#64748B]">
+                            {evt.staffName} · {formatTimestamp(evt.createdAt)}
+                          </p>
+                        </div>
+                        <span
+                          className={`font-mono font-semibold tabular-nums shrink-0 ${
+                            evt.type === 'paid_in' ? 'text-sage-400' : 'text-terracotta-300'
+                          }`}
+                        >
+                          {evt.type === 'paid_in' ? '+' : '-'}
+                          {formatCents(evt.amountCents, store.currencySymbol)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-white/10 glass-inset flex justify-end">
+              <button
+                type="button"
+                onClick={() => setInspectedShift(null)}
+                className="px-4 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {showExportModal && (
         <SalesExportModal

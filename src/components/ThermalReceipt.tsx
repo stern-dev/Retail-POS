@@ -66,10 +66,16 @@ export function ThermalReceipt({
           <span>Cashier</span>
           <span>{order.cashierName}</span>
         </div>
-        {order.status === 'refunded' && (
+        {order.customerName && (
+          <div className="flex justify-between">
+            <span>Customer</span>
+            <span>{order.customerName}</span>
+          </div>
+        )}
+        {(order.status === 'refunded' || order.status === 'partially_refunded') && (
           <div className="flex justify-between font-bold text-red-700 pt-1">
             <span>STATUS</span>
-            <span>REFUNDED</span>
+            <span>{order.status === 'refunded' ? 'REFUNDED' : 'PARTIAL RETURN'}</span>
           </div>
         )}
       </div>
@@ -80,6 +86,11 @@ export function ThermalReceipt({
             <div className="flex justify-between gap-2 font-medium">
               <span>
                 {item.qty}x {item.name}
+                {item.returnedQty && item.returnedQty > 0 ? (
+                  <span className="text-[10px] text-red-700 font-normal ml-1">
+                    ({item.returnedQty} ret.)
+                  </span>
+                ) : null}
               </span>
               <span className="tabular-nums shrink-0">
                 {formatCents(item.lineTotalCents, currencySymbol)}
@@ -111,6 +122,14 @@ export function ThermalReceipt({
             <span className="tabular-nums">-{formatCents(order.discountCents, currencySymbol)}</span>
           </div>
         )}
+        {(order.loyaltyDiscountCents ?? 0) > 0 && (
+          <div className="flex justify-between text-[10px] text-slate-600 pl-2">
+            <span>Incl. Loyalty Reward</span>
+            <span className="tabular-nums">
+              -{formatCents(order.loyaltyDiscountCents ?? 0, currencySymbol)}
+            </span>
+          </div>
+        )}
         <div className="flex justify-between">
           <span>Tax ({order.taxRatePercent}%)</span>
           <span className="tabular-nums">{formatCents(order.taxCents, currencySymbol)}</span>
@@ -125,6 +144,25 @@ export function ThermalReceipt({
           <span>TOTAL</span>
           <span className="tabular-nums">{formatCents(order.totalCents, currencySymbol)}</span>
         </div>
+        {(order.refundedCents ?? 0) > 0 && (
+          <>
+            <div className="flex justify-between text-red-700 font-semibold">
+              <span>Refunded</span>
+              <span className="tabular-nums">
+                -{formatCents(order.refundedCents ?? 0, currencySymbol)}
+              </span>
+            </div>
+            <div className="flex justify-between font-bold">
+              <span>NET PAID</span>
+              <span className="tabular-nums">
+                {formatCents(
+                  Math.max(0, order.totalCents - (order.refundedCents ?? 0)),
+                  currencySymbol,
+                )}
+              </span>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="border-t border-dashed border-slate-300 pt-2 space-y-0.5 text-[11px]">
@@ -151,6 +189,23 @@ export function ThermalReceipt({
           </div>
         )}
       </div>
+
+      {((order.loyaltyPointsEarned ?? 0) > 0 || (order.loyaltyPointsRedeemed ?? 0) > 0) && (
+        <div className="border-t border-dashed border-slate-300 pt-2 space-y-0.5 text-[10px] text-slate-700">
+          {(order.loyaltyPointsRedeemed ?? 0) > 0 && (
+            <div className="flex justify-between">
+              <span>Loyalty Redeemed</span>
+              <span className="tabular-nums">-{order.loyaltyPointsRedeemed} pts</span>
+            </div>
+          )}
+          {(order.loyaltyPointsEarned ?? 0) > 0 && (
+            <div className="flex justify-between font-semibold">
+              <span>Loyalty Earned</span>
+              <span className="tabular-nums">+{order.loyaltyPointsEarned} pts</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {order.orderNote && (
         <div className="border-t border-dashed border-slate-300 pt-2 text-[10px] text-slate-600">
