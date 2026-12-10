@@ -13,6 +13,8 @@ export interface StockAdjustmentReasonMeta {
 
 export const STOCK_ADJUSTMENT_REASON_OPTIONS: readonly StockAdjustmentReasonMeta[] = [
   { value: 'restock', label: 'Restock', tone: 'positive' },
+  { value: 'transfer_in', label: 'Transfer In', tone: 'positive' },
+  { value: 'transfer_out', label: 'Transfer Out', tone: 'negative' },
   { value: 'stocktake', label: 'Stocktake Count', tone: 'neutral' },
   { value: 'found', label: 'Found / Recount +', tone: 'positive' },
   { value: 'damaged', label: 'Damaged', tone: 'negative' },
@@ -27,6 +29,7 @@ export const STOCK_ADJUSTMENT_SOURCE_LABELS: Record<StockAdjustmentSource, strin
   stocktake: 'Stocktake Sheet',
   editor: 'Product Editor',
   purchase_order: 'Purchase Order',
+  stock_transfer: 'Stock Transfer',
 };
 
 export function getStockAdjustmentReasonMeta(
@@ -96,6 +99,7 @@ export function filterStockAdjustments(
       entry.staffName.toLowerCase().includes(q) ||
       entry.note.toLowerCase().includes(q) ||
       (entry.purchaseOrderNumber ? entry.purchaseOrderNumber.toLowerCase().includes(q) : false) ||
+      (entry.stockTransferNumber ? entry.stockTransferNumber.toLowerCase().includes(q) : false) ||
       reasonLabel.includes(q) ||
       sourceLabel.includes(q)
     );

@@ -1,0 +1,380 @@
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { Timestamp } from 'firebase/firestore';
+import { InventoryView } from '../components/InventoryView';
+import { Product, StockTransfer, Store, StoreLocation } from '../types/pos';
+import {
+  cancelStockTransfer,
+  createStockTransfer,
+  createStoreLocation,
+  fetchStockTransfersPage,
+  fetchStoreLocations,
+  receiveStockTransfer,
+  shipStockTransfer,
+} from '../services/stockTransferService';
+import { fetchStockAdjustmentsPage } from '../services/posService';
+
+vi.mock('../lib/firebase', () => ({
+  db: { __mock: true },
+  auth: { currentUser: { uid: 'mgr_1', displayName: 'Clara Vance', email: 'clara@store.test' } },
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write',
+  },
+  handleFirestoreError: (err: unknown) => {
+    throw err instanceof Error ? err : new Error(String(err));
+  },
+}));
+
+vi.mock('../services/posService', () => ({
+  adjustProductStock: vi.fn(),
+  applyBulkStocktake: vi.fn(),
+  deleteProduct: vi.fn(),
+  fetchStockAdjustmentsPage: vi.fn(),
+  fetchSuppliers: vi.fn().mockResolvedValue({ suppliers: [], fromOfflineFallback: false }),
+  importCatalogBatch: vi.fn(),
+  saveProduct: vi.fn(),
+}));
+
+vi.mock('../services/stockTransferService', () => ({
+  fetchStoreLocations: vi.fn(),
+  fetchStockTransfersPage: vi.fn(),
+  createStoreLocation: vi.fn(),
+  updateStoreLocation: vi.fn(),
+  deleteStoreLocation: vi.fn(),
+  createStockTransfer: vi.fn(),
+  shipStockTransfer: vi.fn(),
+  receiveStockTransfer: vi.fn(),
+  cancelStockTransfer: vi.fn(),
+}));
+
+const mockedFetchAdjustments = vi.mocked(fetchStockAdjustmentsPage);
+const mockedFetchLocations = vi.mocked(fetchStoreLocations);
+const mockedFetchTransfers = vi.mocked(fetchStockTransfersPage);
+const mockedCreateLocation = vi.mocked(createStoreLocation);
+const mockedCreateTransfer = vi.mocked(createStockTransfer);
+const mockedShipTransfer = vi.mocked(shipStockTransfer);
+const mockedReceiveTransfer = vi.mocked(receiveStockTransfer);
+const mockedCancelTransfer = vi.mocked(cancelStockTransfer);
+
+const sampleStore: Store = {
+  id: 'store_1',
+  ownerId: 'owner_1',
+  name: 'Counterline Flagship',
+  address: '100 Main St',
+  phone: '555-0100',
+  currencySymbol: '$',
+  taxRatePercent: 8.5,
+  lowStockDefault: 4,
+  receiptFooter: 'Thank you!',
+  seededStarterCatalog: true,
+};
+
+const sampleProducts: Product[] = [
+  {
+    id: 'prod_1',
+    sku: 'APP-001',
+    barcode: '890001',
+    name: 'Linen Apron',
+    category: 'Apparel',
+    priceCents: 4800,
+    stockQty: 15,
+    lowStockThreshold: 3,
+    trackInventory: true,
+    imageUrl: '',
+    modifierGroups: [],
+    active: true,
+  },
+  {
+    id: 'prod_2',
+    sku: 'CER-002',
+    barcode: '890002',
+    name: 'Ceramic Pour-Over',
+    category: 'Ceramics',
+    priceCents: 3200,
+    stockQty: 6,
+    lowStockThreshold: 4,
+    trackInventory: true,
+    imageUrl: '',
+    modifierGroups: [],
+    active: true,
+  },
+];
+
+const initialLocations: StoreLocation[] = [
+  {
+    id: 'main_store',
+    name: 'Counterline Flagship',
+    code: 'MAIN',
+    kind: 'storefront',
+    address: '100 Main St',
+    isPrimary: true,
+    active: true,
+    createdByUid: 'mgr_1',
+  },
+  {
+    id: 'loc_wh_north',
+    name: 'Northside Warehouse',
+    code: 'WH-NORTH',
+    kind: 'warehouse',
+    address: '420 Industrial Way',
+    isPrimary: false,
+    active: true,
+    createdByUid: 'mgr_1',
+  },
+];
+
+const pendingTransfer: StockTransfer = {
+  id: 'trf_1',
+  transferNumber: 'TRF-20261210-1001',
+  fromLocationId: 'main_store',
+  fromLocationName: 'Counterline Flagship',
+  fromIsPrimary: true,
+  toLocationId: 'loc_wh_north',
+  toLocationName: 'Northside Warehouse',
+  toIsPrimary: false,
+  status: 'pending',
+  stockImpact: 'none',
+  totalUnits: 3,
+  items: [{ productId: 'prod_1', sku: 'APP-001', productName: 'Linen Apron', quantity: 3 }],
+  notes: 'Staging overflow crates',
+  createdByUid: 'mgr_1',
+  createdByName: 'Clara Vance',
+  createdAt: Timestamp.fromDate(new Date('2026-12-10T09:00:00.000Z')),
+};
+
+describe('Stock Transfers Tracking Log UI Integration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockedFetchAdjustments.mockResolvedValue({
+      adjustments: [],
+      lastDoc: null,
+      hasMore: false,
+      fromOfflineFallback: false,
+    });
+    mockedFetchLocations.mockResolvedValue({
+      locations: initialLocations,
+      fromOfflineFallback: false,
+    });
+    mockedFetchTransfers.mockResolvedValue({
+      transfers: [pendingTransfer],
+      lastDoc: null,
+      hasMore: false,
+      fromOfflineFallback: false,
+    });
+  });
+
+  it('switches into Stock Transfers inside Adjustment Log, creates a location, logs a transfer, and transitions Pending -> In Transit -> Received', async () => {
+    const user = userEvent.setup();
+
+    const newBranchLocation: StoreLocation = {
+      id: 'loc_branch_south',
+      name: 'Southside Annex',
+      code: 'SOUTH',
+      kind: 'storefront',
+      address: '99 Harbor Blvd',
+      isPrimary: false,
+      active: true,
+      createdByUid: 'mgr_1',
+    };
+
+    mockedCreateLocation.mockResolvedValue(newBranchLocation);
+    mockedFetchLocations
+      .mockResolvedValueOnce({ locations: initialLocations, fromOfflineFallback: false })
+      .mockResolvedValueOnce({
+        locations: [...initialLocations, newBranchLocation],
+        fromOfflineFallback: false,
+      });
+
+    const createdAndShipped: StockTransfer = {
+      id: 'trf_2',
+      transferNumber: 'TRF-20261210-2002',
+      fromLocationId: 'main_store',
+      fromLocationName: 'Counterline Flagship',
+      fromIsPrimary: true,
+      toLocationId: 'loc_wh_north',
+      toLocationName: 'Northside Warehouse',
+      toIsPrimary: false,
+      status: 'in_transit',
+      stockImpact: 'outbound_deducted',
+      totalUnits: 2,
+      items: [
+        { productId: 'prod_2', sku: 'CER-002', productName: 'Ceramic Pour-Over', quantity: 2 },
+      ],
+      notes: 'Afternoon van run',
+      createdByUid: 'mgr_1',
+      createdByName: 'Clara Vance',
+      shippedByUid: 'mgr_1',
+      shippedByName: 'Clara Vance',
+      createdAt: Timestamp.fromDate(new Date('2026-12-10T10:15:00.000Z')),
+      shippedAt: Timestamp.fromDate(new Date('2026-12-10T10:15:00.000Z')),
+    };
+
+    mockedCreateTransfer.mockResolvedValue(createdAndShipped);
+    mockedShipTransfer.mockResolvedValue({
+      ...pendingTransfer,
+      status: 'in_transit',
+      stockImpact: 'outbound_deducted',
+      shippedByUid: 'mgr_1',
+      shippedByName: 'Clara Vance',
+    });
+    mockedReceiveTransfer.mockResolvedValue({
+      ...pendingTransfer,
+      status: 'received',
+      stockImpact: 'outbound_deducted',
+      shippedByUid: 'mgr_1',
+      shippedByName: 'Clara Vance',
+      receivedByUid: 'mgr_1',
+      receivedByName: 'Clara Vance',
+    });
+
+    render(
+      <InventoryView
+        store={sampleStore}
+        products={sampleProducts}
+        isOnline
+        canManageCatalog
+        staffUid="mgr_1"
+        staffName="Clara Vance"
+      />,
+    );
+
+    // Open Adjustment Log -> Stock Transfers mode
+    await user.click(screen.getByRole('tab', { name: 'Adjustment Log' }));
+    await user.click(screen.getByTestId('log-mode-transfers'));
+
+    expect(await screen.findByText('TRF-20261210-1001')).toBeInTheDocument();
+
+    // Open Location Manager and add a custom storefront site
+    await user.click(screen.getByTestId('manage-locations-btn'));
+    await user.type(screen.getByLabelText('Location name'), 'Southside Annex');
+    await user.type(screen.getByLabelText('Location site code'), 'SOUTH');
+    await user.selectOptions(screen.getByLabelText('Location type'), 'storefront');
+    await user.type(screen.getByLabelText('Location address'), '99 Harbor Blvd');
+    await user.click(screen.getByTestId('location-save-btn'));
+
+    await waitFor(() =>
+      expect(mockedCreateLocation).toHaveBeenCalledWith('store_1', {
+        name: 'Southside Annex',
+        code: 'SOUTH',
+        kind: 'storefront',
+        address: '99 Harbor Blvd',
+      }),
+    );
+
+    await user.click(screen.getByLabelText('Close location manager'));
+
+    // Open New Transfer modal, pick Ceramic Pour-Over qty 2, and dispatch immediately
+    await user.click(screen.getByTestId('new-stock-transfer-btn'));
+    expect(screen.getByTestId('transfer-impact-banner')).toHaveTextContent(
+      'deducts Main Store catalog stock when shipped',
+    );
+    await user.click(screen.getByTestId('transfer-add-sku-prod_2'));
+    await user.click(screen.getByLabelText('Increase Ceramic Pour-Over quantity'));
+    await user.type(screen.getByLabelText('Transfer note'), 'Afternoon van run');
+    await user.click(screen.getByTestId('transfer-submit-ship'));
+
+    await waitFor(() =>
+      expect(mockedCreateTransfer).toHaveBeenCalledWith(
+        'store_1',
+        expect.objectContaining({
+          shipImmediately: true,
+          notes: 'Afternoon van run',
+          items: [
+            {
+              productId: 'prod_2',
+              sku: 'CER-002',
+              productName: 'Ceramic Pour-Over',
+              quantity: 2,
+            },
+          ],
+        }),
+      ),
+    );
+    expect(await screen.findByText('TRF-20261210-2002')).toBeInTheDocument();
+
+    // Transition TRF-20261210-1001 from Pending -> Ship -> Mark Received
+    await user.click(screen.getByTestId('transfer-ship-btn-trf_1'));
+    await waitFor(() =>
+      expect(mockedShipTransfer).toHaveBeenCalledWith('store_1', 'trf_1', {
+        staffUid: 'mgr_1',
+        staffName: 'Clara Vance',
+      }),
+    );
+
+    await user.click(screen.getByTestId('transfer-receive-btn-trf_1'));
+    await waitFor(() =>
+      expect(mockedReceiveTransfer).toHaveBeenCalledWith('store_1', 'trf_1', {
+        staffUid: 'mgr_1',
+        staffName: 'Clara Vance',
+      }),
+    );
+  });
+
+  it('supports inline transfer cancellation and enforces read-only cashier permissions', async () => {
+    const user = userEvent.setup();
+    mockedCancelTransfer.mockResolvedValue({
+      ...pendingTransfer,
+      status: 'cancelled',
+      stockImpact: 'none',
+    });
+
+    const { rerender } = render(
+      <InventoryView
+        store={sampleStore}
+        products={sampleProducts}
+        isOnline
+        canManageCatalog
+        staffUid="mgr_1"
+        staffName="Clara Vance"
+      />,
+    );
+
+    await user.click(screen.getByRole('tab', { name: 'Adjustment Log' }));
+    await user.click(screen.getByTestId('log-mode-transfers'));
+    expect(await screen.findByText('TRF-20261210-1001')).toBeInTheDocument();
+
+    // Manager cancels pending transfer with inline confirmation
+    await user.click(screen.getByTestId('transfer-cancel-btn-trf_1'));
+    await user.click(screen.getByTestId('transfer-confirm-cancel-btn-trf_1'));
+    await waitFor(() =>
+      expect(mockedCancelTransfer).toHaveBeenCalledWith('store_1', 'trf_1', {
+        staffUid: 'mgr_1',
+        staffName: 'Clara Vance',
+      }),
+    );
+
+    // Re-render as Cashier (canManageCatalog=false): read-only view, no mutation buttons
+    mockedFetchTransfers.mockResolvedValue({
+      transfers: [pendingTransfer],
+      lastDoc: null,
+      hasMore: false,
+      fromOfflineFallback: false,
+    });
+
+    rerender(
+      <InventoryView
+        store={sampleStore}
+        products={sampleProducts}
+        isOnline
+        canManageCatalog={false}
+        staffUid="cashier_1"
+        staffName="Sam Cashier"
+      />,
+    );
+
+    await user.click(screen.getByLabelText('Show details for TRF-20261210-1001'));
+    expect(screen.getByText('View-only cashier access')).toBeInTheDocument();
+    expect(screen.getByText('Note: Staging overflow crates')).toBeInTheDocument();
+    expect(screen.queryByTestId('manage-locations-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('new-stock-transfer-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('transfer-ship-btn-trf_1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('transfer-cancel-btn-trf_1')).not.toBeInTheDocument();
+  });
+});

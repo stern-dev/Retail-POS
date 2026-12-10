@@ -770,6 +770,8 @@
           "type": "string",
           "enum": [
             "restock",
+            "transfer_out",
+            "transfer_in",
             "damaged",
             "expired",
             "found",
@@ -786,7 +788,7 @@
         },
         "source": {
           "type": "string",
-          "enum": ["quick_button", "stocktake", "editor", "purchase_order"]
+          "enum": ["quick_button", "stocktake", "editor", "purchase_order", "stock_transfer"]
         },
         "purchaseOrderId": {
           "type": "string",
@@ -795,6 +797,17 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "purchaseOrderNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "stockTransferId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "stockTransferNumber": {
           "type": "string",
           "minLength": 0,
           "maxLength": 40
@@ -1106,6 +1119,205 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StoreLocation": {
+      "title": "StoreLocation",
+      "description": "Saved store location or warehouse used as origin and destination for stock transfers.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["storefront", "warehouse"]
+        },
+        "address": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "isPrimary": {
+          "type": "boolean"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "code",
+        "kind",
+        "address",
+        "isPrimary",
+        "active",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StockTransfer": {
+      "title": "StockTransfer",
+      "description": "Tracked multi-location inventory transfer record linking origin, destination, lifecycle state, and atomic Main Store stock movements.",
+      "type": "object",
+      "properties": {
+        "transferNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "fromLocationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromLocationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fromIsPrimary": {
+          "type": "boolean"
+        },
+        "toLocationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toLocationName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "toIsPrimary": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "in_transit", "received", "cancelled"]
+        },
+        "stockImpact": {
+          "type": "string",
+          "enum": ["none", "outbound_deducted", "inbound_added", "outbound_restored", "external_only"]
+        },
+        "totalUnits": {
+          "type": "integer"
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1 to 50) of catalog line items being transferred."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shippedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shippedByName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "shippedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "receivedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "receivedByName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "receivedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cancelledByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "cancelledByName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "cancelledAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "transferNumber",
+        "fromLocationId",
+        "fromLocationName",
+        "fromIsPrimary",
+        "toLocationId",
+        "toLocationName",
+        "toIsPrimary",
+        "status",
+        "stockImpact",
+        "totalUnits",
+        "items",
+        "notes",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1124,6 +1336,14 @@
     "/stores/{storeId}/purchaseOrders/{poId}": {
       "schema": { "$ref": "#/entities/PurchaseOrder" },
       "description": "Vendor purchase orders and barcode-guided receiving records."
+    },
+    "/stores/{storeId}/locations/{locationId}": {
+      "schema": { "$ref": "#/entities/StoreLocation" },
+      "description": "Saved store locations and warehouses for stock transfer origin/destination routing."
+    },
+    "/stores/{storeId}/stockTransfers/{transferId}": {
+      "schema": { "$ref": "#/entities/StockTransfer" },
+      "description": "Stock movement transfer log between store locations and warehouses."
     },
     "/stores/{storeId}/stockAdjustments/{adjustmentId}": {
       "schema": { "$ref": "#/entities/StockAdjustment" },

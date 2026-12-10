@@ -672,4 +672,96 @@ describe('Purchase Orders, Barcode Receiving, Role Access & Barcode Labels', () 
     expect(updatedStickers[0]).toHaveTextContent('Stoneware Mug');
     expect(updatedStickers[0]).toHaveTextContent('$24.00');
   });
+
+  it('simulates barcode lookup, HID wedge bursts, and instant thermal label printing in Inventory', async () => {
+    window.localStorage.clear();
+    window.localStorage.setItem(
+      'counterline_label_studio_prefs_v1',
+      JSON.stringify({ layout: 'grid', thermalSize: '2.25x1.25' }),
+    );
+
+    const { rerender } = render(
+      <InventoryView
+        store={testStore}
+        products={sampleProducts}
+        isOnline={true}
+        canManageCatalog={false}
+        staffUid="uid-cashier"
+        staffName="Casey Cashier"
+      />,
+    );
+
+    // Cashiers can open Scan Simulator for stock lookup and label verification, without catalog edit buttons
+    fireEvent.click(screen.getByTestId('inventory-scan-simulator-btn'));
+    expect(screen.getByRole('dialog', { name: 'Barcode Scan Simulator' })).toBeInTheDocument();
+
+    // Scan vendor alias manually in Stock Lookup mode
+    fireEvent.change(screen.getByTestId('scan-simulator-input'), {
+      target: { value: 'VND-ROAST-99' },
+    });
+    fireEvent.click(screen.getByTestId('scan-simulator-submit'));
+
+    const lookupResult = screen.getByTestId('scan-simulator-result');
+    expect(lookupResult).toHaveTextContent('House Espresso Beans');
+    expect(lookupResult).toHaveTextContent('Vendor Alias');
+    expect(lookupResult).toHaveTextContent('Low Stock');
+    expect(lookupResult).toHaveTextContent('3 on hand');
+    expect(screen.queryByTestId('sim-result-edit-product')).not.toBeInTheDocument();
+
+    // Unknown code hides manager creation button for cashiers
+    fireEvent.click(screen.getByTestId('scan-simulator-test-unknown'));
+    expect(screen.getByTestId('scan-simulator-result')).toHaveTextContent('Barcode Not Found');
+    expect(screen.queryByTestId('sim-result-create-with-code')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Close scan simulator'));
+
+    // Re-render as Manager to test unknown-code product creation, HID burst, and Instant Thermal Print
+    rerender(
+      <InventoryView
+        store={testStore}
+        products={sampleProducts}
+        isOnline={true}
+        canManageCatalog={true}
+        staffUid="uid-mgr"
+        staffName="Morgan Manager"
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('inventory-scan-simulator-btn'));
+
+    // Unknown code offers manager shortcut to prefill new product barcode
+    fireEvent.click(screen.getByTestId('scan-simulator-test-unknown'));
+    fireEvent.click(screen.getByTestId('sim-result-create-with-code'));
+    expect(screen.getByPlaceholderText('UPC / EAN / QR...')).toHaveValue('UNKNOWN-999001');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    // Re-open simulator, switch to Instant Thermal Print + Match Stock, and run HID wedge burst on Stoneware Mug (stockQty = 8)
+    fireEvent.click(screen.getByTestId('inventory-scan-simulator-btn'));
+    fireEvent.click(screen.getByTestId('sim-mode-instant-print'));
+    fireEvent.click(
+      within(screen.getByTestId('sim-copy-mode')).getByRole('button', { name: 'Match Stock' }),
+    );
+    fireEvent.click(screen.getByTestId('sim-pick-hid-prod-2'));
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('barcode-label-preview')).toHaveAttribute(
+          'data-layout',
+          'thermal',
+        );
+      },
+      { timeout: 2500 },
+    );
+
+    const thermalStickers = screen.getAllByTestId('printable-barcode-label');
+    expect(thermalStickers).toHaveLength(8);
+    expect(thermalStickers[0]).toHaveTextContent('Stoneware Mug');
+    expect(thermalStickers[0]).toHaveTextContent('MUG-202');
+
+    // Verify standalone grid layout preference was preserved
+    const storedStudioPrefs = JSON.parse(
+      window.localStorage.getItem('counterline_label_studio_prefs_v1') || '{}',
+    );
+    expect(storedStudioPrefs.layout).toBe('grid');
+  });
 });

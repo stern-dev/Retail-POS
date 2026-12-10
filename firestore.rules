@@ -159,6 +159,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'productId', 'sku', 'productName', 'previousQty', 'newQty', 'deltaQty',
         'reasonCode', 'note', 'source', 'purchaseOrderId', 'purchaseOrderNumber',
+        'stockTransferId', 'stockTransferNumber',
         'staffUid', 'staffName', 'createdAt'
       ])
       && data.productId is string && isValidId(data.productId)
@@ -168,11 +169,13 @@ service cloud.firestore {
       && data.newQty is int && data.newQty >= 0 && data.newQty <= 1000000
       && data.deltaQty is int && data.deltaQty != 0 && data.deltaQty >= -1000000 && data.deltaQty <= 1000000
       && data.deltaQty == (data.newQty - data.previousQty)
-      && data.reasonCode in ['restock', 'damaged', 'expired', 'found', 'shrinkage', 'stocktake', 'correction', 'other']
+      && data.reasonCode in ['restock', 'transfer_out', 'transfer_in', 'damaged', 'expired', 'found', 'shrinkage', 'stocktake', 'correction', 'other']
       && data.note is string && data.note.size() <= 200
-      && data.source in ['quick_button', 'stocktake', 'editor', 'purchase_order']
+      && data.source in ['quick_button', 'stocktake', 'editor', 'purchase_order', 'stock_transfer']
       && (!('purchaseOrderId' in data) || (data.purchaseOrderId is string && isValidId(data.purchaseOrderId)))
       && (!('purchaseOrderNumber' in data) || (data.purchaseOrderNumber is string && data.purchaseOrderNumber.size() <= 40))
+      && (!('stockTransferId' in data) || (data.stockTransferId is string && isValidId(data.stockTransferId)))
+      && (!('stockTransferNumber' in data) || (data.stockTransferNumber is string && data.stockTransferNumber.size() <= 40))
       && data.staffUid is string && isValidId(data.staffUid)
       && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80
       && data.createdAt is timestamp;
@@ -509,6 +512,85 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: StoreLocation
+    function isValidStoreLocation(data) {
+      return data.keys().hasAll([
+        'name', 'code', 'kind', 'address', 'isPrimary', 'active',
+        'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'code', 'kind', 'address', 'isPrimary', 'active',
+        'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+      && data.code is string && data.code.size() >= 1 && data.code.size() <= 16
+      && data.kind in ['storefront', 'warehouse']
+      && data.address is string && data.address.size() <= 160
+      && data.isPrimary is bool
+      && data.active is bool
+      && data.createdByUid is string && isValidId(data.createdByUid)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: StockTransfer
+    function isValidStockTransferItem(item) {
+      return item is map
+        && item.keys().hasAll(['productId', 'sku', 'productName', 'quantity'])
+        && item.keys().hasOnly(['productId', 'sku', 'productName', 'quantity'])
+        && item.productId is string && isValidId(item.productId)
+        && item.sku is string && item.sku.size() >= 1 && item.sku.size() <= 40
+        && item.productName is string && item.productName.size() >= 1 && item.productName.size() <= 100
+        && item.quantity is int && item.quantity >= 1 && item.quantity <= 100000;
+    }
+
+    function isValidStockTransfer(data) {
+      return data.keys().hasAll([
+        'transferNumber', 'fromLocationId', 'fromLocationName', 'fromIsPrimary',
+        'toLocationId', 'toLocationName', 'toIsPrimary', 'status', 'stockImpact',
+        'totalUnits', 'items', 'notes', 'createdByUid', 'createdByName',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'transferNumber', 'fromLocationId', 'fromLocationName', 'fromIsPrimary',
+        'toLocationId', 'toLocationName', 'toIsPrimary', 'status', 'stockImpact',
+        'totalUnits', 'items', 'notes',
+        'createdByUid', 'createdByName',
+        'shippedByUid', 'shippedByName', 'shippedAt',
+        'receivedByUid', 'receivedByName', 'receivedAt',
+        'cancelledByUid', 'cancelledByName', 'cancelledAt',
+        'createdAt', 'updatedAt'
+      ])
+      && data.transferNumber is string && data.transferNumber.size() >= 1 && data.transferNumber.size() <= 40
+      && data.fromLocationId is string && isValidId(data.fromLocationId)
+      && data.fromLocationName is string && data.fromLocationName.size() >= 1 && data.fromLocationName.size() <= 80
+      && data.fromIsPrimary is bool
+      && data.toLocationId is string && isValidId(data.toLocationId)
+      && data.toLocationName is string && data.toLocationName.size() >= 1 && data.toLocationName.size() <= 80
+      && data.toIsPrimary is bool
+      && data.fromLocationId != data.toLocationId
+      && !(data.fromIsPrimary && data.toIsPrimary)
+      && data.status in ['pending', 'in_transit', 'received', 'cancelled']
+      && data.stockImpact in ['none', 'outbound_deducted', 'inbound_added', 'outbound_restored', 'external_only']
+      && data.totalUnits is int && data.totalUnits >= 1 && data.totalUnits <= 5000000
+      && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+      && isValidStockTransferItem(data.items[0])
+      && data.notes is string && data.notes.size() <= 300
+      && data.createdByUid is string && isValidId(data.createdByUid)
+      && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+      && (!('shippedByUid' in data) || (data.shippedByUid is string && isValidId(data.shippedByUid)))
+      && (!('shippedByName' in data) || (data.shippedByName is string && data.shippedByName.size() <= 80))
+      && (!('shippedAt' in data) || data.shippedAt == null || data.shippedAt is timestamp)
+      && (!('receivedByUid' in data) || (data.receivedByUid is string && isValidId(data.receivedByUid)))
+      && (!('receivedByName' in data) || (data.receivedByName is string && data.receivedByName.size() <= 80))
+      && (!('receivedAt' in data) || data.receivedAt == null || data.receivedAt is timestamp)
+      && (!('cancelledByUid' in data) || (data.cancelledByUid is string && isValidId(data.cancelledByUid)))
+      && (!('cancelledByName' in data) || (data.cancelledByName is string && data.cancelledByName.size() <= 80))
+      && (!('cancelledAt' in data) || data.cancelledAt == null || data.cancelledAt is timestamp)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // Staff Invites Collection (Email Invitations & Employee Membership Lookup)
     match /staffInvites/{inviteId} {
       allow get: if isVerifiedUser()
@@ -730,6 +812,17 @@ service cloud.firestore {
               && isValidId(incoming().purchaseOrderId)
               && exists(/databases/$(database)/documents/stores/$(storeId)/purchaseOrders/$(incoming().purchaseOrderId))
               && getAfter(/databases/$(database)/documents/stores/$(storeId)/purchaseOrders/$(incoming().purchaseOrderId)).data.updatedAt == request.time
+            )
+            ||
+            (
+              isStoreManager(storeId)
+              && incoming().source == 'stock_transfer'
+              && incoming().reasonCode in ['transfer_out', 'transfer_in', 'correction']
+              && 'stockTransferId' in incoming()
+              && incoming().stockTransferId is string
+              && isValidId(incoming().stockTransferId)
+              && existsAfter(/databases/$(database)/documents/stores/$(storeId)/stockTransfers/$(incoming().stockTransferId))
+              && getAfter(/databases/$(database)/documents/stores/$(storeId)/stockTransfers/$(incoming().stockTransferId)).data.updatedAt == request.time
             )
           );
         allow update, delete: if false;
@@ -1035,6 +1128,117 @@ service cloud.firestore {
             ])
           );
         allow delete: if isValidId(storeId) && isValidId(presetId) && isStoreManager(storeId);
+      }
+
+      // Store Locations & Warehouses Subcollection
+      match /locations/{locationId} {
+        allow get: if isValidId(storeId) && isValidId(locationId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(locationId)
+          && isValidStoreLocation(incoming())
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreManager(storeId);
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(locationId)
+          && isValidStoreLocation(incoming())
+          && isStoreManager(storeId)
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().isPrimary == existing().isPrimary
+          && (!existing().isPrimary || incoming().active == true)
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'code', 'kind', 'address', 'active', 'updatedAt'
+          ]);
+        allow delete: if isValidId(storeId)
+          && isValidId(locationId)
+          && isStoreManager(storeId)
+          && !existing().isPrimary;
+      }
+
+      // Stock Transfers Subcollection (Multi-Location Inventory Movement Tracking)
+      match /stockTransfers/{transferId} {
+        allow get: if isValidId(storeId) && isValidId(transferId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(transferId)
+          && isValidStockTransfer(incoming())
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().stockImpact == 'none'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreManager(storeId)
+          && exists(/databases/$(database)/documents/stores/$(storeId)/locations/$(incoming().fromLocationId))
+          && exists(/databases/$(database)/documents/stores/$(storeId)/locations/$(incoming().toLocationId));
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(transferId)
+          && isValidStockTransfer(incoming())
+          && isStoreManager(storeId)
+          && existing().status in ['pending', 'in_transit']
+          && incoming().transferNumber == existing().transferNumber
+          && incoming().fromLocationId == existing().fromLocationId
+          && incoming().fromLocationName == existing().fromLocationName
+          && incoming().fromIsPrimary == existing().fromIsPrimary
+          && incoming().toLocationId == existing().toLocationId
+          && incoming().toLocationName == existing().toLocationName
+          && incoming().toIsPrimary == existing().toIsPrimary
+          && incoming().totalUnits == existing().totalUnits
+          && incoming().items == existing().items
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdByName == existing().createdByName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              existing().status == 'pending'
+              && incoming().status == 'in_transit'
+              && incoming().shippedByUid == request.auth.uid
+              && incoming().shippedAt == request.time
+              && (
+                (existing().fromIsPrimary && incoming().stockImpact == 'outbound_deducted')
+                || (!existing().fromIsPrimary && incoming().stockImpact == 'external_only')
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'stockImpact', 'shippedByUid', 'shippedByName', 'shippedAt', 'notes', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              existing().status == 'in_transit'
+              && incoming().status == 'received'
+              && incoming().receivedByUid == request.auth.uid
+              && incoming().receivedAt == request.time
+              && (
+                (existing().toIsPrimary && incoming().stockImpact == 'inbound_added')
+                || (!existing().toIsPrimary && incoming().stockImpact == existing().stockImpact)
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'stockImpact', 'receivedByUid', 'receivedByName', 'receivedAt', 'notes', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              incoming().status == 'cancelled'
+              && incoming().cancelledByUid == request.auth.uid
+              && incoming().cancelledAt == request.time
+              && (
+                ((existing().status == 'pending' || !existing().fromIsPrimary) && incoming().stockImpact == 'none')
+                || (existing().status == 'in_transit' && existing().fromIsPrimary && incoming().stockImpact == 'outbound_restored')
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'stockImpact', 'cancelledByUid', 'cancelledByName', 'cancelledAt', 'notes', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if false;
       }
     }
   }

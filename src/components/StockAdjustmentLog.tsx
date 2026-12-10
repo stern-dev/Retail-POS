@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { DocumentData, QueryDocumentSnapshot } from 'firebase/firestore';
 import {
+  ArrowLeftRight,
   AlertTriangle,
   Download,
   History,
@@ -9,6 +10,7 @@ import {
   Search,
 } from 'lucide-react';
 import {
+  Product,
   StockAdjustment,
   StockAdjustmentReason,
   StockAdjustmentSource,
@@ -22,22 +24,37 @@ import {
   STOCK_ADJUSTMENT_REASON_OPTIONS,
 } from '../lib/stockAdjustment';
 import { fetchStockAdjustmentsPage } from '../services/posService';
+import { StockTransfersView } from './StockTransfersView';
 
 interface StockAdjustmentLogProps {
   storeId: string;
+  storeName?: string;
+  products?: Product[];
   isOnline: boolean;
+  canManageCatalog?: boolean;
+  staffUid?: string;
+  staffName?: string;
   refreshNonce?: number;
+  onStockChanged?: () => void;
   onBackToCatalog: () => void;
 }
 
 type DirectionFilter = 'all' | 'increase' | 'decrease';
+type LogSubView = 'adjustments' | 'transfers';
 
 export function StockAdjustmentLog({
   storeId,
+  storeName = 'Main Store',
+  products = [],
   isOnline,
+  canManageCatalog = true,
+  staffUid = 'manager',
+  staffName = 'Manager',
   refreshNonce = 0,
+  onStockChanged,
   onBackToCatalog,
 }: StockAdjustmentLogProps) {
+  const [logMode, setLogMode] = useState<LogSubView>('adjustments');
   const [entries, setEntries] = useState<StockAdjustment[]>([]);
   const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -131,7 +148,67 @@ export function StockAdjustmentLog({
 
   return (
     <div className="space-y-4">
-      {/* Search, Filter & Export Toolbar */}
+      {/* Combined Log View Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Inventory log view mode"
+          className="inline-flex items-center gap-1 p-1 rounded-lg glass-panel border"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={logMode === 'adjustments'}
+            data-testid="log-mode-adjustments"
+            onClick={() => setLogMode('adjustments')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              logMode === 'adjustments'
+                ? 'bg-[#242936] text-sage-300'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            Stock Adjustments
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={logMode === 'transfers'}
+            data-testid="log-mode-transfers"
+            onClick={() => setLogMode('transfers')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              logMode === 'transfers'
+                ? 'bg-[#242936] text-amber-300'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            Stock Transfers
+          </button>
+        </div>
+
+        <p className="text-xs text-[#94A3B8]">
+          {logMode === 'adjustments'
+            ? 'Audit quantity edits, purchase order receipts, and transfer stock movements.'
+            : 'Track stock movement manifests between Main Store and saved locations or warehouses.'}
+        </p>
+      </div>
+
+      {logMode === 'transfers' ? (
+        <StockTransfersView
+          storeId={storeId}
+          storeName={storeName}
+          products={products}
+          isOnline={isOnline}
+          canManageCatalog={canManageCatalog}
+          staffUid={staffUid}
+          staffName={staffName}
+          onStockChanged={onStockChanged}
+          onBackToCatalog={onBackToCatalog}
+        />
+      ) : (
+        <>
+          {/* Search, Filter & Export Toolbar */}
       <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
           <div className="relative flex-1 max-w-md">
@@ -171,6 +248,7 @@ export function StockAdjustmentLog({
             <option value="stocktake">Stocktake Sheet</option>
             <option value="editor">Product Editor</option>
             <option value="purchase_order">Purchase Order</option>
+            <option value="stock_transfer">Stock Transfer</option>
           </select>
         </div>
 
@@ -388,6 +466,12 @@ export function StockAdjustmentLog({
                             ({entry.purchaseOrderNumber})
                           </span>
                         )}
+                        {entry.stockTransferNumber && (
+                          <span className="font-mono text-[#CBD5E1]">
+                            {' '}
+                            ({entry.stockTransferNumber})
+                          </span>
+                        )}
                         <span aria-hidden="true"> · </span>
                         <span>{entry.staffName}</span>
                       </td>
@@ -421,6 +505,8 @@ export function StockAdjustmentLog({
             {loadingMore ? 'Loading older entries...' : 'Load Older Entries'}
           </button>
         </div>
+      )}
+        </>
       )}
     </div>
   );

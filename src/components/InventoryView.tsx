@@ -13,6 +13,7 @@ import {
   PackagePlus,
   Plus,
   Printer,
+  ScanBarcode,
   Search,
   Trash2,
   X,
@@ -47,6 +48,7 @@ import { BulkImportModal } from './BulkImportModal';
 import { QuickStocktakeSheet } from './QuickStocktakeSheet';
 import { StockAdjustmentLog } from './StockAdjustmentLog';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
+import { BarcodeScanSimulatorModal } from './BarcodeScanSimulatorModal';
 import { PurchaseOrdersTab } from './PurchaseOrdersTab';
 import { SuppliersTab } from './SuppliersTab';
 import { DocumentAnalyzerTab } from './DocumentAnalyzerTab';
@@ -83,9 +85,11 @@ export function InventoryView({
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StockFilter>('all');
   const [editingProduct, setEditingProduct] = useState<Product | null | undefined>(undefined);
+  const [editingInitialBarcode, setEditingInitialBarcode] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [stocktakeOpen, setStocktakeOpen] = useState(false);
+  const [showScanSimulator, setShowScanSimulator] = useState(false);
   const [labelStudioLaunch, setLabelStudioLaunch] = useState<{
     counts: Record<string, number>;
     initialLayoutOverride?: LabelPrintLayout;
@@ -433,6 +437,18 @@ export function InventoryView({
             )}
             <button
               type="button"
+              data-testid="inventory-scan-simulator-btn"
+              onClick={() => {
+                setBannerNotice(null);
+                setShowScanSimulator(true);
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ScanBarcode className="w-4 h-4 text-amber-400" />
+              Scan Simulator
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setBannerNotice(null);
                 setLabelStudioLaunch({ counts: {} });
@@ -468,7 +484,10 @@ export function InventoryView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEditingProduct(null)}
+                  onClick={() => {
+                    setEditingInitialBarcode('');
+                    setEditingProduct(null);
+                  }}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-4 h-4" />
@@ -520,8 +539,14 @@ export function InventoryView({
       {subTab === 'log' ? (
         <StockAdjustmentLog
           storeId={store.id}
+          storeName={store.name}
+          products={products}
           isOnline={isOnline}
+          canManageCatalog={canManageCatalog}
+          staffUid={resolvedStaffUid}
+          staffName={resolvedStaffName}
           refreshNonce={logRefreshNonce}
+          onStockChanged={() => setLogRefreshNonce((n) => n + 1)}
           onBackToCatalog={() => setSubTab('catalog')}
         />
       ) : subTab === 'docs' && canManageCatalog ? (
@@ -795,7 +820,10 @@ export function InventoryView({
                                     )}
                                     <button
                                       type="button"
-                                      onClick={() => setEditingProduct(product)}
+                                      onClick={() => {
+                                        setEditingInitialBarcode('');
+                                        setEditingProduct(product);
+                                      }}
                                       className="p-1.5 rounded text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-[#090B0E] cursor-pointer"
                                       aria-label="Edit product"
                                     >
@@ -942,17 +970,20 @@ export function InventoryView({
           product={editingProduct}
           existingProducts={products}
           suppliers={suppliers}
+          initialBarcode={editingInitialBarcode}
           staffUid={resolvedStaffUid}
           staffName={resolvedStaffName}
           quickPrintPrefs={quickPrintPrefs}
           onChangeQuickPrintPrefs={updateQuickPrintPrefs}
           onSaved={(saved) => {
             setRecentlySavedProduct(saved);
+            setEditingInitialBarcode('');
             setLogRefreshNonce((n) => n + 1);
           }}
           onSaveAndPrint={(saved) => {
             const labelQty = computeQuickPrintLabelCount(saved, quickPrintPrefs.copyMode);
             setRecentlySavedProduct(saved);
+            setEditingInitialBarcode('');
             setLogRefreshNonce((n) => n + 1);
             setEditingProduct(undefined);
             setBannerNotice(
@@ -963,7 +994,10 @@ export function InventoryView({
               initialLayoutOverride: 'thermal',
             });
           }}
-          onClose={() => setEditingProduct(undefined)}
+          onClose={() => {
+            setEditingInitialBarcode('');
+            setEditingProduct(undefined);
+          }}
         />
       )}
 
@@ -987,6 +1021,47 @@ export function InventoryView({
             }
           }}
           onClose={() => setShowBulkImport(false)}
+        />
+      )}
+
+      {showScanSimulator && (
+        <BarcodeScanSimulatorModal
+          store={store}
+          products={effectiveProductsForLabels}
+          canManageCatalog={canManageCatalog}
+          copyMode={quickPrintPrefs.copyMode}
+          onChangeCopyMode={(copyMode) =>
+            updateQuickPrintPrefs({
+              ...quickPrintPrefs,
+              copyMode,
+            })
+          }
+          onLaunchThermalPrint={(matchedProduct, labelQty) => {
+            setShowScanSimulator(false);
+            setBannerNotice(
+              `Scan matched ${matchedProduct.name} · Opened thermal labels (${labelQty} sticker${labelQty === 1 ? '' : 's'}).`,
+            );
+            setLabelStudioLaunch({
+              counts: { [matchedProduct.id]: labelQty },
+              initialLayoutOverride: 'thermal',
+            });
+          }}
+          onEditProduct={(matchedProduct) => {
+            setShowScanSimulator(false);
+            setEditingInitialBarcode('');
+            setEditingProduct(matchedProduct);
+          }}
+          onCreateProductWithBarcode={(barcode) => {
+            setShowScanSimulator(false);
+            setEditingInitialBarcode(barcode);
+            setEditingProduct(null);
+          }}
+          onLocateInCatalog={(query) => {
+            setShowScanSimulator(false);
+            setFilter('all');
+            setSearch(query);
+          }}
+          onClose={() => setShowScanSimulator(false)}
         />
       )}
 

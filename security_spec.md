@@ -29,4 +29,6 @@
 11. **Unbounded Refund Events Array**: Updating an Order with > 30 `refundEvents` -> Blocked by `data.refundEvents.size() <= 30`.
 12. **Cross-Tenant List Scraping**: Querying `/stores/{otherStoreId}/customers` or `/stores/{otherStoreId}/stockAdjustments` without membership in `otherStoreId` -> Blocked by `isStoreMember(storeId)`.
 13. **Cashier Label Preset Escalation or Oversized Overrides**: A Cashier reading/writing `/stores/{storeId}/labelPresets/{presetId}` or a Manager submitting > 50 `skuOverrides` or invalid `thermalSize` -> Blocked by `isStoreManager(storeId)` and `isValidLabelPreset()`.
+14. **Cashier Location/Transfer Write & Terminal Transfer Tampering**: A Cashier creating or updating `/stores/{storeId}/locations/{locationId}` or `/stores/{storeId}/stockTransfers/{transferId}`, or any user mutating a `'received'` or `'cancelled'` transfer or creating a self-transfer (`fromLocationId == toLocationId`) -> Blocked by `isStoreManager(storeId)`, `existing().status in ['pending', 'in_transit']`, and `isValidStockTransfer()`.
+15. **Orphan Stock-Transfer Adjustment Injection**: Creating a `StockAdjustment` with `source == 'stock_transfer'` without atomically updating the referenced `/stockTransfers/{transferId}` and target `/products/{productId}` in the same transaction -> Blocked by `getAfter(...)` on both sibling documents.
 

@@ -52,6 +52,13 @@ export const SCHEMA_LIMITS = {
   LABEL_PRESET_OVERRIDES_MAX: 50,
   LABEL_TAG_NOTE_MAX: 24,
   LABEL_PRESET_FETCH_LIMIT: 50,
+  LOCATION_NAME_MAX: 80,
+  LOCATION_CODE_MAX: 16,
+  LOCATION_ADDRESS_MAX: 160,
+  TRANSFER_NUMBER_MAX: 40,
+  TRANSFER_NOTES_MAX: 300,
+  TRANSFER_ITEMS_MAX: 50,
+  TRANSFER_QTY_MAX: 100000,
 } as const;
 
 export const DEFAULT_LOYALTY_CONFIG = {
@@ -317,6 +324,8 @@ export interface StaffInvite {
 
 export type StockAdjustmentReason =
   | 'restock'
+  | 'transfer_out'
+  | 'transfer_in'
   | 'damaged'
   | 'expired'
   | 'found'
@@ -325,7 +334,12 @@ export type StockAdjustmentReason =
   | 'correction'
   | 'other';
 
-export type StockAdjustmentSource = 'quick_button' | 'stocktake' | 'editor' | 'purchase_order';
+export type StockAdjustmentSource =
+  | 'quick_button'
+  | 'stocktake'
+  | 'editor'
+  | 'purchase_order'
+  | 'stock_transfer';
 
 export interface StockAdjustment {
   id: string;
@@ -340,6 +354,8 @@ export interface StockAdjustment {
   source: StockAdjustmentSource;
   purchaseOrderId?: string;
   purchaseOrderNumber?: string;
+  stockTransferId?: string;
+  stockTransferNumber?: string;
   staffUid: string;
   staffName: string;
   createdAt?: Timestamp | null;
@@ -458,6 +474,66 @@ export interface LabelPreset {
   skuOverrides: LabelPresetSkuOverride[];
   createdByUid: string;
   updatedByUid: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type StoreLocationKind = 'storefront' | 'warehouse';
+
+export interface StoreLocation {
+  id: string;
+  name: string;
+  code: string;
+  kind: StoreLocationKind;
+  address: string;
+  isPrimary: boolean;
+  active: boolean;
+  createdByUid: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type StockTransferStatus = 'pending' | 'in_transit' | 'received' | 'cancelled';
+
+export type StockTransferStockImpact =
+  | 'none'
+  | 'outbound_deducted'
+  | 'inbound_added'
+  | 'outbound_restored'
+  | 'external_only';
+
+export interface StockTransferItem {
+  productId: string;
+  sku: string;
+  productName: string;
+  quantity: number;
+}
+
+export interface StockTransfer {
+  id: string;
+  transferNumber: string;
+  fromLocationId: string;
+  fromLocationName: string;
+  fromIsPrimary: boolean;
+  toLocationId: string;
+  toLocationName: string;
+  toIsPrimary: boolean;
+  status: StockTransferStatus;
+  stockImpact: StockTransferStockImpact;
+  totalUnits: number;
+  items: StockTransferItem[];
+  notes: string;
+  createdByUid: string;
+  createdByName: string;
+  shippedByUid?: string;
+  shippedByName?: string;
+  shippedAt?: Timestamp | null;
+  receivedByUid?: string;
+  receivedByName?: string;
+  receivedAt?: Timestamp | null;
+  cancelledByUid?: string;
+  cancelledByName?: string;
+  cancelledAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
