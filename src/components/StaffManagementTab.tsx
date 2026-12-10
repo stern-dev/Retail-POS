@@ -62,6 +62,12 @@ export function StaffManagementTab({
     return unsubscribe;
   }, [ownerUid, store.id]);
 
+  const actor = {
+    uid: ownerUid,
+    email: ownerEmail,
+    role: 'owner' as const,
+  };
+
   const handleSendInvite = async () => {
     setError(null);
     setNotice(null);
@@ -73,6 +79,7 @@ export function StaffManagementTab({
         invitedByEmail: ownerEmail,
         email: emailInput,
         role: roleInput,
+        actor,
       });
       setEmailInput('');
       setNotice(
@@ -99,7 +106,7 @@ export function StaffManagementTab({
     setNotice(null);
     setBusyId(invite.id);
     try {
-      await updateStaffRole(invite, nextRole);
+      await updateStaffRole(invite, nextRole, actor);
       setNotice(`Updated ${invite.email} to ${nextRole === 'manager' ? 'Manager' : 'Cashier'}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update staff role.');
@@ -113,7 +120,7 @@ export function StaffManagementTab({
     setNotice(null);
     setBusyId(invite.id);
     try {
-      await resendDeclinedInvite(invite, store.name);
+      await resendDeclinedInvite(invite, store.name, actor);
       setNotice(`Re-opened invitation for ${invite.email}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to resend invitation.');
@@ -127,7 +134,7 @@ export function StaffManagementTab({
     setNotice(null);
     setBusyId(invite.id);
     try {
-      await removeStaffInvite(invite);
+      await removeStaffInvite(invite, actor);
       setConfirmRemoveId(null);
       setNotice(`Removed access for ${invite.email}.`);
     } catch (err) {

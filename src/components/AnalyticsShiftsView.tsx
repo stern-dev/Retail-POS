@@ -15,6 +15,8 @@ import {
   resolveExportDateRange,
 } from '../lib/salesExport';
 import { SalesExportModal } from './SalesExportModal';
+import { RevenueProjectionsCard } from './RevenueProjectionsCard';
+import { PoCostAnalyticsCard } from './PoCostAnalyticsCard';
 
 interface AnalyticsShiftsViewProps {
   store: Store;
@@ -332,6 +334,40 @@ export function AnalyticsShiftsView({
   const totalTenderCents = Math.max(1, metrics.cardTotalCents + metrics.cashTotalCents);
   const cardPct = Math.round((metrics.cardTotalCents / totalTenderCents) * 100);
   const cashPct = 100 - cardPct;
+
+  const poDateRange = useMemo(() => {
+    const curr = new Date();
+    const startOfToday = new Date(curr.getFullYear(), curr.getMonth(), curr.getDate(), 0, 0, 0, 0);
+    const endOfToday = new Date(curr.getFullYear(), curr.getMonth(), curr.getDate(), 23, 59, 59, 999);
+
+    if (scope === 'month') {
+      return {
+        label: `Month ${selectedMonth}`,
+        startMs: activeRangeSpec?.valid ? activeRangeSpec.start.getTime() : null,
+        endMs: activeRangeSpec?.valid ? activeRangeSpec.end.getTime() : null,
+      };
+    }
+    if (scope === 'custom') {
+      return {
+        label: `${customStart} to ${customEnd}`,
+        startMs: activeRangeSpec?.valid ? activeRangeSpec.start.getTime() : null,
+        endMs: activeRangeSpec?.valid ? activeRangeSpec.end.getTime() : null,
+      };
+    }
+    if (scope === '7days') {
+      const sevenDaysAgo = startOfToday.getTime() - 6 * 24 * 60 * 60 * 1000;
+      return {
+        label: 'Last 7 Days',
+        startMs: sevenDaysAgo,
+        endMs: endOfToday.getTime(),
+      };
+    }
+    return {
+      label: 'Today',
+      startMs: startOfToday.getTime(),
+      endMs: endOfToday.getTime(),
+    };
+  }, [scope, selectedMonth, customStart, customEnd, activeRangeSpec]);
 
   const exportDefaults = useMemo<{
     periodType: ExportPeriodType;
@@ -675,6 +711,19 @@ export function AnalyticsShiftsView({
           </div>
         </div>
       </div>
+
+      {/* Revenue Projections (Full-Width Section) */}
+      <RevenueProjectionsCard store={store} products={products} orders={orders} />
+
+      {/* Procurement Cost & Gross Margin Analytics */}
+      <PoCostAnalyticsCard
+        store={store}
+        products={products}
+        scopedOrders={scopedOrders}
+        dateScopeLabel={poDateRange.label}
+        startMs={poDateRange.startMs}
+        endMs={poDateRange.endMs}
+      />
 
       {/* Top Selling Products + Shift Ledger */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

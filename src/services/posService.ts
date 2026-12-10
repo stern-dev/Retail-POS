@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   DocumentData,
   getDocs,
@@ -31,10 +32,18 @@ import {
   OrderItem,
   ParkedCart,
   Product,
+  PurchaseOrder,
+  PurchaseOrderItem,
+  PurchaseOrderReceiptEvent,
   RefundEvent,
   SCHEMA_LIMITS,
   Shift,
+  StockAdjustment,
+  StockAdjustmentReason,
+  StockAdjustmentSource,
   Store,
+  StoreActivityAuditEntry,
+  Supplier,
 } from '../types/pos';
 import { generateReceiptNumber } from '../lib/format';
 import { computePartialRefundBreakdown } from '../lib/posMath';
@@ -46,6 +55,23 @@ import {
   StockReconciliationNotice,
 } from '../lib/offlineQueueCore';
 import { FailedCatalogImportRow, ImportPreviewRow } from '../lib/catalogImport';
+import {
+  findBarcodeConflict,
+  normalizeBarcode,
+  sanitizeVendorBarcodes,
+} from '../lib/barcodeMatching';
+import {
+  computeReceivingCommitPlan,
+  generatePurchaseOrderNumber,
+  ReceivingLineState,
+} from '../lib/purchaseOrders';
+import {
+  AuditActorContext,
+  clampAuditText,
+  computeStoreSettingsAuditDrafts,
+  sanitizeAuditChanges,
+  StoreSettingsUpdatePayload,
+} from '../lib/settingsAudit';
 
 export type CheckoutPayload = CheckoutPayloadShape;
 
@@ -155,36 +181,19 @@ function sanitizeReceiptLogo(raw?: string): string {
   return '';
 }
 
+export interface UpdateStoreSettingsAuditContext {
+  previousStore: Store;
+  actor: AuditActorContext;
+}
+
 export async function updateStoreSettings(
   storeId: string,
-  input: {
-    name: string;
-    address: string;
-    phone: string;
-    currencySymbol: string;
-    taxRatePercent: number;
-    lowStockDefault: number;
-    receiptFooter: string;
-    receiptBusinessName?: string;
-    receiptTagline?: string;
-    receiptLogoUrl?: string;
-    receiptEmail?: string;
-    receiptWebsite?: string;
-    receiptFooterSecondary?: string;
-    receiptShowLogo?: boolean;
-    receiptShowAddress?: boolean;
-    receiptShowPhone?: boolean;
-    receiptShowEmail?: boolean;
-    receiptShowWebsite?: boolean;
-    loyaltyEnabled?: boolean;
-    loyaltyPointsPerUnit?: number;
-    loyaltyRedeemPointsBlock?: number;
-    loyaltyRedeemValueCents?: number;
-  },
+  input: StoreSettingsUpdatePayload,
+  auditContext?: UpdateStoreSettingsAuditContext,
 ): Promise<void> {
   const path = `stores/${storeId}`;
   try {
-    await updateDoc(doc(db, 'stores', storeId), {
+    const payload: Record<string, unknown> = {
       name: clampText(input.name, SCHEMA_LIMITS.STORE_NAME_MAX) || 'My Boutique',
       address: clampText(input.address, SCHEMA_LIMITS.STORE_ADDRESS_MAX),
       phone: clampText(input.phone, SCHEMA_LIMITS.STORE_PHONE_MAX),
@@ -217,7 +226,61 @@ export async function updateStoreSettings(
         Math.max(0, Math.round(input.loyaltyRedeemValueCents ?? 500)),
       ),
       updatedAt: serverTimestamp(),
-    });
+    };
+
+    if (input.staffingDefaultOrdersPerStaff !== undefined) {
+      const parsedDefault = Number(input.staffingDefaultOrdersPerStaff);
+      payload.staffingDefaultOrdersPerStaff = Number.isFinite(parsedDefault)
+        ? Math.min(150, Math.max(5, Math.round(parsedDefault)))
+        : 25;
+    }
+
+    if (input.staffingWeekdayOverrides !== undefined) {
+      const cleanedOverrides: Record<string, number> = {};
+      for (const key of ['0', '1', '2', '3', '4', '5', '6']) {
+        const raw = input.staffingWeekdayOverrides[key];
+        if (raw !== undefined && Number.isFinite(Number(raw))) {
+          cleanedOverrides[key] = Math.min(150, Math.max(5, Math.round(Number(raw))));
+        }
+      }
+      payload.staffingWeekdayOverrides = cleanedOverrides;
+    }
+
+    const drafts =
+      auditContext?.previousStore && auditContext?.actor?.uid
+        ? computeStoreSettingsAuditDrafts({
+            previousStore: auditContext.previousStore,
+            nextInput: input,
+          })
+        : [];
+
+    if (drafts.length > 0 && auditContext?.actor?.uid) {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'stores', storeId), payload);
+      const actorEmail =
+        clampText(auditContext.actor.email || 'staff@store.local', SCHEMA_LIMITS.STAFF_EMAIL_MAX) ||
+        'staff@store.local';
+      const actorRole = auditContext.actor.role === 'owner' ? 'owner' : 'manager';
+
+      for (const draft of drafts) {
+        const auditRef = doc(collection(db, 'stores', storeId, 'activityAudit'));
+        batch.set(auditRef, {
+          section: draft.section,
+          action: draft.action,
+          summary:
+            clampAuditText(draft.summary, SCHEMA_LIMITS.AUDIT_SUMMARY_MAX) || 'Updated settings',
+          actorUid: auditContext.actor.uid,
+          actorEmail,
+          actorRole,
+          changes: sanitizeAuditChanges(draft.changes),
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+    } else {
+      await updateDoc(doc(db, 'stores', storeId), payload);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -254,14 +317,39 @@ export async function seedStarterCatalog(storeId: string): Promise<void> {
   }
 }
 
+export interface StockAdjustmentAuditInput {
+  reasonCode: StockAdjustmentReason;
+  note?: string;
+  staffUid: string;
+  staffName: string;
+  source?: StockAdjustmentSource;
+  previousQty?: number;
+  sku?: string;
+  productName?: string;
+}
+
 export async function saveProduct(
   storeId: string,
   productId: string | null,
   input: Omit<Product, 'id' | 'createdAt' | 'updatedAt'>,
+  audit?: StockAdjustmentAuditInput,
 ): Promise<Product> {
-  const sanitized = {
+  const barcode = clampText(input.barcode || '', SCHEMA_LIMITS.PRODUCT_BARCODE_MAX);
+  const cleanCost =
+    typeof input.costCents === 'number' &&
+    Number.isFinite(input.costCents) &&
+    input.costCents >= 0
+      ? Math.min(100000000, Math.round(input.costCents))
+      : undefined;
+  const cleanSupplierId = input.defaultSupplierId ? input.defaultSupplierId.trim() : null;
+  const cleanSupplierName = cleanSupplierId
+    ? clampText(input.defaultSupplierName || '', SCHEMA_LIMITS.SUPPLIER_NAME_MAX)
+    : '';
+
+  const baseSanitized = {
     sku: clampText(input.sku, SCHEMA_LIMITS.PRODUCT_SKU_MAX) || `SKU-${Date.now().toString().slice(-4)}`,
-    barcode: clampText(input.barcode || '', SCHEMA_LIMITS.PRODUCT_BARCODE_MAX),
+    barcode,
+    vendorBarcodes: sanitizeVendorBarcodes(input.vendorBarcodes, barcode),
     name: clampText(input.name, SCHEMA_LIMITS.PRODUCT_NAME_MAX) || 'Untitled Item',
     category: clampText(input.category, SCHEMA_LIMITS.PRODUCT_CATEGORY_MAX) || 'General',
     priceCents: Math.min(100000000, Math.max(0, Math.round(input.priceCents))),
@@ -273,14 +361,59 @@ export async function saveProduct(
     active: Boolean(input.active),
   };
 
+  const returnProductBase: Product = {
+    id: productId || '',
+    ...baseSanitized,
+    ...(cleanCost !== undefined ? { costCents: cleanCost } : {}),
+    ...(cleanSupplierId ? { defaultSupplierId: cleanSupplierId, defaultSupplierName: cleanSupplierName } : {}),
+  };
+
   if (productId) {
     const path = `stores/${storeId}/products/${productId}`;
+    const prevQty =
+      audit?.previousQty !== undefined
+        ? Math.min(1000000, Math.max(0, Math.round(audit.previousQty)))
+        : null;
+    const hasTrackedStockDelta =
+      Boolean(baseSanitized.trackInventory) &&
+      prevQty !== null &&
+      prevQty !== baseSanitized.stockQty &&
+      Boolean(audit?.staffUid);
+
+    const updatePayload = {
+      ...baseSanitized,
+      costCents: cleanCost !== undefined ? cleanCost : deleteField(),
+      defaultSupplierId: cleanSupplierId || null,
+      defaultSupplierName: cleanSupplierName,
+      updatedAt: serverTimestamp(),
+    };
+
     try {
-      await updateDoc(doc(db, 'stores', storeId, 'products', productId), {
-        ...sanitized,
-        updatedAt: serverTimestamp(),
-      });
-      return { id: productId, ...sanitized };
+      if (hasTrackedStockDelta && prevQty !== null && audit) {
+        const batch = writeBatch(db);
+        const productRef = doc(db, 'stores', storeId, 'products', productId);
+        const adjRef = doc(collection(db, 'stores', storeId, 'stockAdjustments'));
+        batch.update(productRef, updatePayload);
+        batch.set(adjRef, {
+          productId,
+          sku: baseSanitized.sku,
+          productName: baseSanitized.name,
+          previousQty: prevQty,
+          newQty: baseSanitized.stockQty,
+          deltaQty: baseSanitized.stockQty - prevQty,
+          reasonCode:
+            audit.reasonCode || (baseSanitized.stockQty > prevQty ? 'restock' : 'correction'),
+          note: clampText(audit.note || '', SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX),
+          source: 'editor',
+          staffUid: audit.staffUid,
+          staffName: clampText(audit.staffName || '', SCHEMA_LIMITS.CASHIER_NAME_MAX) || 'Manager',
+          createdAt: serverTimestamp(),
+        });
+        await batch.commit();
+      } else {
+        await updateDoc(doc(db, 'stores', storeId, 'products', productId), updatePayload);
+      }
+      return { ...returnProductBase, id: productId };
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, path);
     }
@@ -289,14 +422,73 @@ export async function saveProduct(
     const path = `stores/${storeId}/products/${ref.id}`;
     try {
       await setDoc(ref, {
-        ...sanitized,
+        ...baseSanitized,
+        ...(cleanCost !== undefined ? { costCents: cleanCost } : {}),
+        ...(cleanSupplierId
+          ? { defaultSupplierId: cleanSupplierId, defaultSupplierName: cleanSupplierName }
+          : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      return { id: ref.id, ...sanitized };
+      return { ...returnProductBase, id: ref.id };
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, path);
     }
+  }
+}
+
+export async function assignVendorBarcodeToProduct(params: {
+  storeId: string;
+  product: Product;
+  vendorCode: string;
+  allProducts: readonly Product[];
+}): Promise<Product> {
+  const { storeId, product, allProducts } = params;
+  const cleanCode = normalizeBarcode(params.vendorCode);
+  if (!cleanCode) {
+    throw new Error('Barcode value cannot be empty.');
+  }
+
+  const conflict = findBarcodeConflict(allProducts, cleanCode, product.id);
+  if (conflict) {
+    throw new Error(
+      `Barcode "${cleanCode}" is already mapped to ${conflict.name} (${conflict.sku}).`,
+    );
+  }
+
+  const existingAliases = sanitizeVendorBarcodes(product.vendorBarcodes, product.barcode);
+  const alreadyPresent =
+    (product.barcode && product.barcode.trim().toLowerCase() === cleanCode.toLowerCase()) ||
+    product.sku.trim().toLowerCase() === cleanCode.toLowerCase() ||
+    existingAliases.some((c) => c.toLowerCase() === cleanCode.toLowerCase());
+
+  if (alreadyPresent) {
+    return product;
+  }
+
+  if (existingAliases.length >= SCHEMA_LIMITS.VENDOR_BARCODES_MAX) {
+    throw new Error(
+      `${product.name} already has the maximum of ${SCHEMA_LIMITS.VENDOR_BARCODES_MAX} vendor barcodes.`,
+    );
+  }
+
+  const nextVendorBarcodes = sanitizeVendorBarcodes(
+    [...existingAliases, cleanCode],
+    product.barcode,
+  );
+  const path = `stores/${storeId}/products/${product.id}`;
+
+  try {
+    await updateDoc(doc(db, 'stores', storeId, 'products', product.id), {
+      vendorBarcodes: nextVendorBarcodes,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      ...product,
+      vendorBarcodes: nextVendorBarcodes,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -304,11 +496,44 @@ export async function adjustProductStock(
   storeId: string,
   productId: string,
   newStockQty: number,
+  audit?: StockAdjustmentAuditInput,
 ): Promise<void> {
   const path = `stores/${storeId}/products/${productId}`;
+  const clampedNew = Math.min(1000000, Math.max(0, Math.round(newStockQty)));
   try {
+    if (audit && audit.previousQty !== undefined && audit.staffUid) {
+      const prevQty = Math.min(1000000, Math.max(0, Math.round(audit.previousQty)));
+      const deltaQty = clampedNew - prevQty;
+      if (deltaQty === 0) return;
+
+      const batch = writeBatch(db);
+      const productRef = doc(db, 'stores', storeId, 'products', productId);
+      const adjRef = doc(collection(db, 'stores', storeId, 'stockAdjustments'));
+
+      batch.update(productRef, {
+        stockQty: clampedNew,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(adjRef, {
+        productId,
+        sku: clampText(audit.sku || '', SCHEMA_LIMITS.PRODUCT_SKU_MAX) || 'SKU',
+        productName: clampText(audit.productName || '', SCHEMA_LIMITS.PRODUCT_NAME_MAX) || 'Item',
+        previousQty: prevQty,
+        newQty: clampedNew,
+        deltaQty,
+        reasonCode: audit.reasonCode,
+        note: clampText(audit.note || '', SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX),
+        source: audit.source || 'quick_button',
+        staffUid: audit.staffUid,
+        staffName: clampText(audit.staffName || '', SCHEMA_LIMITS.CASHIER_NAME_MAX) || 'Manager',
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      return;
+    }
+
     await updateDoc(doc(db, 'stores', storeId, 'products', productId), {
-      stockQty: Math.min(1000000, Math.max(0, Math.round(newStockQty))),
+      stockQty: clampedNew,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -1337,6 +1562,52 @@ export async function fetchAnalyticsReportRange(
   };
 }
 
+export interface OrdersRangeResult {
+  orders: Order[];
+  truncated: boolean;
+  fromOfflineFallback: boolean;
+}
+
+export type LoyaltyOrdersRangeResult = OrdersRangeResult;
+
+export async function fetchOrdersInRange(
+  storeId: string,
+  startDate: Date,
+  endDate: Date,
+): Promise<OrdersRangeResult> {
+  const startTs = Timestamp.fromDate(startDate);
+  const endTs = Timestamp.fromDate(endDate);
+  const ordersPath = `stores/${storeId}/orders`;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { orders: [], truncated: false, fromOfflineFallback: true };
+  }
+
+  try {
+    const ordersQ = query(
+      collection(db, ordersPath),
+      where('createdAt', '>=', startTs),
+      where('createdAt', '<=', endTs),
+      orderBy('createdAt', 'desc'),
+      limit(ANALYTICS_ORDERS_EXPORT_LIMIT + 1),
+    );
+    const snap = await getDocs(ordersQ);
+    const truncated = snap.docs.length > ANALYTICS_ORDERS_EXPORT_LIMIT;
+    const orders = snap.docs
+      .slice(0, ANALYTICS_ORDERS_EXPORT_LIMIT)
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<Order, 'id'>) }));
+
+    return { orders, truncated, fromOfflineFallback: false };
+  } catch (error) {
+    if (isOfflineNetworkError(error)) {
+      return { orders: [], truncated: false, fromOfflineFallback: true };
+    }
+    handleFirestoreError(error, OperationType.LIST, ordersPath);
+  }
+}
+
+export const fetchLoyaltyOrdersRange = fetchOrdersInRange;
+
 const FIRESTORE_BATCH_CHUNK_SIZE = 400;
 
 export interface BulkCatalogImportResult {
@@ -1517,25 +1788,69 @@ export async function importCatalogBatch(
   return { createdCount, updatedCount, skippedCount, failedRows };
 }
 
+export interface StocktakeAdjustmentInput {
+  productId: string;
+  newStockQty: number;
+  previousQty?: number;
+  sku?: string;
+  productName?: string;
+}
+
+export interface StocktakeAuditInput {
+  reasonCode: StockAdjustmentReason;
+  note?: string;
+  staffUid: string;
+  staffName: string;
+}
+
 export async function applyBulkStocktake(
   storeId: string,
-  adjustments: Array<{ productId: string; newStockQty: number }>,
+  adjustments: StocktakeAdjustmentInput[],
   onProgress?: (done: number, total: number) => void,
+  audit?: StocktakeAuditInput,
 ): Promise<number> {
   const path = `stores/${storeId}/products`;
   if (adjustments.length === 0) return 0;
 
+  // Each item with an audit log writes 2 ops (product update + adjustment create); keep batches <= 400 ops
+  const chunkSize = audit ? 200 : FIRESTORE_BATCH_CHUNK_SIZE;
+
   try {
     let processed = 0;
-    for (let i = 0; i < adjustments.length; i += FIRESTORE_BATCH_CHUNK_SIZE) {
-      const chunk = adjustments.slice(i, i + FIRESTORE_BATCH_CHUNK_SIZE);
+    for (let i = 0; i < adjustments.length; i += chunkSize) {
+      const chunk = adjustments.slice(i, i + chunkSize);
       const batch = writeBatch(db);
       for (const adj of chunk) {
+        const clampedNew = Math.min(1000000, Math.max(0, Math.round(adj.newStockQty)));
         const ref = doc(db, 'stores', storeId, 'products', adj.productId);
         batch.update(ref, {
-          stockQty: Math.min(1000000, Math.max(0, Math.round(adj.newStockQty))),
+          stockQty: clampedNew,
           updatedAt: serverTimestamp(),
         });
+
+        if (audit && adj.previousQty !== undefined && audit.staffUid) {
+          const prevQty = Math.min(1000000, Math.max(0, Math.round(adj.previousQty)));
+          const deltaQty = clampedNew - prevQty;
+          if (deltaQty !== 0) {
+            const adjRef = doc(collection(db, 'stores', storeId, 'stockAdjustments'));
+            batch.set(adjRef, {
+              productId: adj.productId,
+              sku: clampText(adj.sku || '', SCHEMA_LIMITS.PRODUCT_SKU_MAX) || 'SKU',
+              productName:
+                clampText(adj.productName || '', SCHEMA_LIMITS.PRODUCT_NAME_MAX) || 'Item',
+              previousQty: prevQty,
+              newQty: clampedNew,
+              deltaQty,
+              reasonCode: audit.reasonCode,
+              note: clampText(audit.note || '', SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX),
+              source: 'stocktake',
+              staffUid: audit.staffUid,
+              staffName:
+                clampText(audit.staffName || '', SCHEMA_LIMITS.CASHIER_NAME_MAX) || 'Manager',
+              createdAt: serverTimestamp(),
+            });
+          }
+        }
       }
       await batch.commit();
       processed += chunk.length;
@@ -1544,5 +1859,558 @@ export async function applyBulkStocktake(
     return processed;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export interface PaginatedStockAdjustmentsResult {
+  adjustments: StockAdjustment[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+  fromOfflineFallback: boolean;
+}
+
+export async function fetchStockAdjustmentsPage(
+  storeId: string,
+  cursorDoc: QueryDocumentSnapshot<DocumentData> | null,
+  pageSize = 100,
+): Promise<PaginatedStockAdjustmentsResult> {
+  const path = `stores/${storeId}/stockAdjustments`;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { adjustments: [], lastDoc: null, hasMore: false, fromOfflineFallback: true };
+  }
+  try {
+    const q = cursorDoc
+      ? query(
+          collection(db, path),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorDoc),
+          limit(pageSize + 1),
+        )
+      : query(collection(db, path), orderBy('createdAt', 'desc'), limit(pageSize + 1));
+
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = snap.docs.slice(0, pageSize);
+    return {
+      adjustments: pageDocs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<StockAdjustment, 'id'>),
+      })),
+      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      hasMore,
+      fromOfflineFallback: false,
+    };
+  } catch (error) {
+    if (isOfflineNetworkError(error)) {
+      return { adjustments: [], lastDoc: null, hasMore: false, fromOfflineFallback: true };
+    }
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface PaginatedStoreActivityAuditResult {
+  entries: StoreActivityAuditEntry[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+  fromOfflineFallback: boolean;
+}
+
+export async function fetchStoreActivityAuditPage(
+  storeId: string,
+  cursorDoc: QueryDocumentSnapshot<DocumentData> | null,
+  pageSize = 50,
+): Promise<PaginatedStoreActivityAuditResult> {
+  const path = `stores/${storeId}/activityAudit`;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { entries: [], lastDoc: null, hasMore: false, fromOfflineFallback: true };
+  }
+  try {
+    const q = cursorDoc
+      ? query(
+          collection(db, path),
+          orderBy('createdAt', 'desc'),
+          startAfter(cursorDoc),
+          limit(pageSize + 1),
+        )
+      : query(collection(db, path), orderBy('createdAt', 'desc'), limit(pageSize + 1));
+
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = snap.docs.slice(0, pageSize);
+    return {
+      entries: pageDocs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<StoreActivityAuditEntry, 'id'>),
+      })),
+      lastDoc: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+      hasMore,
+      fromOfflineFallback: false,
+    };
+  } catch (error) {
+    if (isOfflineNetworkError(error)) {
+      return { entries: [], lastDoc: null, hasMore: false, fromOfflineFallback: true };
+    }
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface SaveSupplierInput {
+  name: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  leadTimeDays: number;
+  paymentTerms: string;
+  notes: string;
+  active: boolean;
+}
+
+export async function fetchSuppliers(
+  storeId: string,
+  maxItems = 150,
+): Promise<{ suppliers: Supplier[]; fromOfflineFallback: boolean }> {
+  const path = `stores/${storeId}/suppliers`;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { suppliers: [], fromOfflineFallback: true };
+  }
+  try {
+    const q = query(collection(db, path), orderBy('name'), limit(maxItems));
+    const snap = await getDocs(q);
+    return {
+      suppliers: snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Supplier, 'id'>),
+      })),
+      fromOfflineFallback: false,
+    };
+  } catch (error) {
+    if (isOfflineNetworkError(error)) {
+      return { suppliers: [], fromOfflineFallback: true };
+    }
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveSupplier(
+  storeId: string,
+  supplierId: string | null,
+  input: SaveSupplierInput,
+  staffUid: string,
+): Promise<Supplier> {
+  const cleanName = clampText(input.name, SCHEMA_LIMITS.SUPPLIER_NAME_MAX);
+  if (!cleanName) {
+    throw new Error('Supplier name is required.');
+  }
+
+  const sanitized = {
+    name: cleanName,
+    contactName: clampText(input.contactName || '', SCHEMA_LIMITS.SUPPLIER_CONTACT_MAX),
+    email: clampText(input.email || '', SCHEMA_LIMITS.SUPPLIER_EMAIL_MAX),
+    phone: clampText(input.phone || '', SCHEMA_LIMITS.SUPPLIER_PHONE_MAX),
+    leadTimeDays: Math.min(365, Math.max(0, Math.round(Number(input.leadTimeDays) || 0))),
+    paymentTerms: clampText(input.paymentTerms || '', SCHEMA_LIMITS.SUPPLIER_TERMS_MAX),
+    notes: clampText(input.notes || '', SCHEMA_LIMITS.SUPPLIER_NOTES_MAX),
+    active: Boolean(input.active),
+  };
+
+  if (supplierId) {
+    const path = `stores/${storeId}/suppliers/${supplierId}`;
+    try {
+      await updateDoc(doc(db, path), {
+        ...sanitized,
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        id: supplierId,
+        ...sanitized,
+        createdByUid: staffUid,
+        updatedAt: Timestamp.now(),
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  } else {
+    const ref = doc(collection(db, 'stores', storeId, 'suppliers'));
+    const path = `stores/${storeId}/suppliers/${ref.id}`;
+    try {
+      await setDoc(ref, {
+        ...sanitized,
+        createdByUid: staffUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        id: ref.id,
+        ...sanitized,
+        createdByUid: staffUid,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
+  }
+}
+
+export async function setSupplierActive(
+  storeId: string,
+  supplierId: string,
+  active: boolean,
+): Promise<void> {
+  const path = `stores/${storeId}/suppliers/${supplierId}`;
+  try {
+    await updateDoc(doc(db, path), {
+      active: Boolean(active),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSupplier(storeId: string, supplierId: string): Promise<void> {
+  const path = `stores/${storeId}/suppliers/${supplierId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchPurchaseOrders(
+  storeId: string,
+  maxItems = 100,
+): Promise<{ purchaseOrders: PurchaseOrder[]; fromOfflineFallback: boolean }> {
+  const path = `stores/${storeId}/purchaseOrders`;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { purchaseOrders: [], fromOfflineFallback: true };
+  }
+  try {
+    const q = query(
+      collection(db, path),
+      orderBy('createdAt', 'desc'),
+      limit(maxItems),
+    );
+    const snap = await getDocs(q);
+    return {
+      purchaseOrders: snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<PurchaseOrder, 'id'>),
+      })),
+      fromOfflineFallback: false,
+    };
+  } catch (error) {
+    if (isOfflineNetworkError(error)) {
+      return { purchaseOrders: [], fromOfflineFallback: true };
+    }
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export interface CreatePurchaseOrderInput {
+  supplierId?: string | null;
+  vendorName: string;
+  notes?: string;
+  poNumber?: string;
+  items: Array<{
+    productId: string;
+    sku: string;
+    barcode?: string;
+    productName: string;
+    orderedQty: number;
+    unitCostCents?: number;
+  }>;
+  staffUid: string;
+  staffName: string;
+}
+
+export async function createPurchaseOrder(
+  storeId: string,
+  input: CreatePurchaseOrderInput,
+): Promise<PurchaseOrder> {
+  const path = `stores/${storeId}/purchaseOrders`;
+  const vendorName = clampText(input.vendorName, SCHEMA_LIMITS.PO_VENDOR_MAX);
+  if (!vendorName) {
+    throw new Error('Enter a vendor name for the purchase order.');
+  }
+
+  const sanitizedItems: PurchaseOrderItem[] = input.items
+    .filter((item) => item.productId && Math.round(item.orderedQty) > 0)
+    .slice(0, SCHEMA_LIMITS.PO_ITEMS_MAX)
+    .map((item) => ({
+      productId: item.productId,
+      sku: clampText(item.sku, SCHEMA_LIMITS.PRODUCT_SKU_MAX) || 'SKU',
+      productName: clampText(item.productName, SCHEMA_LIMITS.PRODUCT_NAME_MAX) || 'Item',
+      orderedQty: Math.min(100000, Math.max(1, Math.round(item.orderedQty))),
+      receivedQty: 0,
+      ...(item.barcode ? { barcode: clampText(item.barcode, SCHEMA_LIMITS.PRODUCT_BARCODE_MAX) } : {}),
+      ...(item.unitCostCents !== undefined && item.unitCostCents >= 0
+        ? { unitCostCents: Math.min(100000000, Math.round(item.unitCostCents)) }
+        : {}),
+    }));
+
+  if (sanitizedItems.length === 0) {
+    throw new Error('Add at least one SKU with an ordered quantity.');
+  }
+
+  const poRef = doc(collection(db, path));
+  const poNumber =
+    clampText(input.poNumber || '', SCHEMA_LIMITS.PO_NUMBER_MAX) || generatePurchaseOrderNumber();
+  const cleanSupplierId = input.supplierId?.trim() || null;
+
+  const payload = {
+    poNumber,
+    ...(cleanSupplierId ? { supplierId: cleanSupplierId } : {}),
+    vendorName,
+    status: 'ordered' as const,
+    notes: clampText(input.notes || '', SCHEMA_LIMITS.PO_NOTES_MAX),
+    items: sanitizedItems,
+    receivedEvents: [] as PurchaseOrderReceiptEvent[],
+    createdByUid: input.staffUid,
+    createdByName: clampText(input.staffName, SCHEMA_LIMITS.CASHIER_NAME_MAX) || 'Staff',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(poRef, payload);
+    return {
+      id: poRef.id,
+      ...payload,
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${path}/${poRef.id}`);
+  }
+}
+
+export async function cancelPurchaseOrder(
+  storeId: string,
+  poId: string,
+): Promise<void> {
+  const poPath = `stores/${storeId}/purchaseOrders/${poId}`;
+  try {
+    await updateDoc(doc(db, poPath), {
+      status: 'cancelled',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, poPath);
+  }
+}
+
+export interface CommitPurchaseOrderReceiptParams {
+  po: PurchaseOrder;
+  lines: ReceivingLineState[];
+  products: Product[];
+  staffUid: string;
+  staffName: string;
+  note?: string;
+  markComplete?: boolean;
+  syncCatalogCosts?: boolean;
+}
+
+export interface CommitPurchaseOrderReceiptResult {
+  nextStatus: 'partial' | 'received';
+  totalUnitsReceived: number;
+  stockAdjustedCount: number;
+  updatedItems: PurchaseOrderItem[];
+  receivedEvent: PurchaseOrderReceiptEvent;
+}
+
+const PO_TX_CHUNK_SIZE = 8;
+
+export async function commitPurchaseOrderReceipt(
+  storeId: string,
+  params: CommitPurchaseOrderReceiptParams,
+): Promise<CommitPurchaseOrderReceiptResult> {
+  const poPath = `stores/${storeId}/purchaseOrders/${params.po.id}`;
+  const poRef = doc(db, poPath);
+  const productsById = new Map(params.products.map((p) => [p.id, p]));
+
+  const plan = computeReceivingCommitPlan({
+    lines: params.lines,
+    productsById,
+    markComplete: params.markComplete,
+  });
+
+  if (plan.totalUnitsReceived === 0 && !params.markComplete) {
+    throw new Error('Scan or enter at least 1 received unit before committing.');
+  }
+
+  const staffName = clampText(params.staffName, SCHEMA_LIMITS.CASHIER_NAME_MAX) || 'Staff';
+  const note = clampText(
+    params.note || '',
+    SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX,
+  );
+  const receiptEvent: PurchaseOrderReceiptEvent = {
+    id: `por_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    receivedAtMs: Date.now(),
+    staffUid: params.staffUid,
+    staffName,
+    totalUnitsReceived: plan.totalUnitsReceived,
+    extraItemsAdded: plan.extraItemsAdded,
+    note,
+  };
+
+  const syncCostMap = new Map<string, number>();
+  if (params.syncCatalogCosts) {
+    for (const entry of plan.productCostUpdates) {
+      syncCostMap.set(entry.productId, entry.unitCostCents);
+    }
+  }
+
+  try {
+    if (plan.stockUpdates.length <= PO_TX_CHUNK_SIZE) {
+      await runTransaction(db, async (tx) => {
+        const poSnap = await tx.get(poRef);
+        if (!poSnap.exists()) {
+          throw new Error('This purchase order no longer exists.');
+        }
+        const livePo = poSnap.data() as Omit<PurchaseOrder, 'id'>;
+        if (livePo.status !== 'ordered' && livePo.status !== 'partial') {
+          throw new Error('Only open purchase orders can receive stock.');
+        }
+
+        const freshStockSnaps = await Promise.all(
+          plan.stockUpdates.map(async (upd) => {
+            const ref = doc(db, 'stores', storeId, 'products', upd.productId);
+            const snap = await tx.get(ref);
+            return { upd, ref, snap };
+          }),
+        );
+
+        const nextEvents = [...(livePo.receivedEvents ?? []), receiptEvent].slice(
+          -SCHEMA_LIMITS.PO_EVENTS_MAX,
+        );
+
+        tx.update(poRef, {
+          status: plan.nextStatus,
+          items: plan.updatedItems,
+          receivedEvents: nextEvents,
+          lastReceivedByUid: params.staffUid,
+          lastReceivedByName: staffName,
+          ...(plan.nextStatus === 'received' ? { receivedAt: serverTimestamp() } : {}),
+          updatedAt: serverTimestamp(),
+        });
+
+        for (const { upd, ref, snap } of freshStockSnaps) {
+          if (!snap.exists()) continue;
+          const pData = snap.data() as Omit<Product, 'id'>;
+          if (!pData.trackInventory) continue;
+          const prevQty = Math.max(0, Math.round(pData.stockQty));
+          const newQty = Math.min(1000000, prevQty + upd.deltaQty);
+          const actualDelta = newQty - prevQty;
+          if (actualDelta <= 0) continue;
+
+          const syncedCost = syncCostMap.get(upd.productId);
+
+          tx.update(ref, {
+            stockQty: newQty,
+            lastPoReceiptId: params.po.id,
+            ...(syncedCost !== undefined ? { costCents: syncedCost } : {}),
+            updatedAt: serverTimestamp(),
+          });
+
+          const adjRef = doc(collection(db, 'stores', storeId, 'stockAdjustments'));
+          tx.set(adjRef, {
+            productId: upd.productId,
+            sku: clampText(upd.sku, SCHEMA_LIMITS.PRODUCT_SKU_MAX) || 'SKU',
+            productName: clampText(upd.productName, SCHEMA_LIMITS.PRODUCT_NAME_MAX) || 'Item',
+            previousQty: prevQty,
+            newQty,
+            deltaQty: actualDelta,
+            reasonCode: 'restock',
+            note:
+              note ||
+              clampText(
+                `Received via ${params.po.poNumber} (${params.po.vendorName})`,
+                SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX,
+              ),
+            source: 'purchase_order',
+            purchaseOrderId: params.po.id,
+            purchaseOrderNumber: clampText(params.po.poNumber, SCHEMA_LIMITS.PO_NUMBER_MAX),
+            staffUid: params.staffUid,
+            staffName,
+            createdAt: serverTimestamp(),
+          });
+        }
+      });
+    } else {
+      // Split across <= 8-product chunks to stay comfortably below Firestore's 20 rule-read limit per batch
+      for (let i = 0; i < plan.stockUpdates.length; i += PO_TX_CHUNK_SIZE) {
+        const chunk = plan.stockUpdates.slice(i, i + PO_TX_CHUNK_SIZE);
+        const isFinalChunk = i + PO_TX_CHUNK_SIZE >= plan.stockUpdates.length;
+        const batch = writeBatch(db);
+        const nextEvents = [...(params.po.receivedEvents ?? []), receiptEvent].slice(
+          -SCHEMA_LIMITS.PO_EVENTS_MAX,
+        );
+
+        batch.update(poRef, {
+          status: isFinalChunk ? plan.nextStatus : 'partial',
+          items: plan.updatedItems,
+          receivedEvents: nextEvents,
+          lastReceivedByUid: params.staffUid,
+          lastReceivedByName: staffName,
+          ...(isFinalChunk && plan.nextStatus === 'received'
+            ? { receivedAt: serverTimestamp() }
+            : {}),
+          updatedAt: serverTimestamp(),
+        });
+
+        for (const upd of chunk) {
+          const ref = doc(db, 'stores', storeId, 'products', upd.productId);
+          const syncedCost = syncCostMap.get(upd.productId);
+          batch.update(ref, {
+            stockQty: upd.newQty,
+            lastPoReceiptId: params.po.id,
+            ...(syncedCost !== undefined ? { costCents: syncedCost } : {}),
+            updatedAt: serverTimestamp(),
+          });
+          const adjRef = doc(collection(db, 'stores', storeId, 'stockAdjustments'));
+          batch.set(adjRef, {
+            productId: upd.productId,
+            sku: clampText(upd.sku, SCHEMA_LIMITS.PRODUCT_SKU_MAX) || 'SKU',
+            productName: clampText(upd.productName, SCHEMA_LIMITS.PRODUCT_NAME_MAX) || 'Item',
+            previousQty: upd.previousQty,
+            newQty: upd.newQty,
+            deltaQty: upd.deltaQty,
+            reasonCode: 'restock',
+            note:
+              note ||
+              clampText(
+                `Received via ${params.po.poNumber} (${params.po.vendorName})`,
+                SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX,
+              ),
+            source: 'purchase_order',
+            purchaseOrderId: params.po.id,
+            purchaseOrderNumber: clampText(params.po.poNumber, SCHEMA_LIMITS.PO_NUMBER_MAX),
+            staffUid: params.staffUid,
+            staffName,
+            createdAt: serverTimestamp(),
+          });
+        }
+
+        await batch.commit();
+      }
+    }
+
+    return {
+      nextStatus: plan.nextStatus,
+      totalUnitsReceived: plan.totalUnitsReceived,
+      stockAdjustedCount: plan.stockUpdates.length,
+      updatedItems: plan.updatedItems,
+      receivedEvent: receiptEvent,
+    };
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('no longer exists') ||
+        error.message.includes('Only open purchase orders'))
+    ) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, poPath);
   }
 }

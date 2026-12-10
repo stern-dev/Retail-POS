@@ -4,6 +4,7 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  LayoutGrid,
   Mic,
   MicOff,
   Minus,
@@ -48,7 +49,15 @@ import {
   resolveLoyaltyConfig,
 } from '../lib/posMath';
 import { QueuedOfflineOrder } from '../lib/offlineQueue';
-import { loadScannerMuted, playScanBeep, saveScannerMuted } from '../lib/scannerAudio';
+import {
+  loadScannerHapticsEnabled,
+  loadScannerMuted,
+  playScanBeep,
+  primeScannerAudio,
+  saveScannerHapticsEnabled,
+  saveScannerMuted,
+  triggerScanHaptics,
+} from '../lib/scannerAudio';
 import {
   loadVoiceReadbackMuted,
   parseVoiceCommand,
@@ -58,6 +67,12 @@ import {
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
 import {
+  BarcodeMatchSource,
+  findProductByBarcodeOrSku,
+  productMatchesSearchQuery,
+} from '../lib/barcodeMatching';
+import {
+  assignVendorBarcodeToProduct,
   CheckoutPayload,
   completeCheckoutTransaction,
   deleteParkedCart,
@@ -69,7 +84,8 @@ import { ProductVisual } from './ProductVisual';
 import { ModifierModal } from './ModifierModal';
 import { CheckoutModal } from './CheckoutModal';
 import { ReceiptModal } from './ReceiptModal';
-import { CameraScannerModal, ScanBannerState } from './CameraScannerModal';
+import { ScanBannerState } from './CameraScannerModal';
+import { RecentScanEntry, RegisterScanWorkspace } from './RegisterScanWorkspace';
 import { ProductEditorModal } from './ProductEditorModal';
 import { VoiceCommandBar, VoiceFeedbackState } from './VoiceCommandBar';
 import { CustomerPickerModal } from './CustomerPickerModal';
@@ -143,10 +159,16 @@ export function RegisterView({
 
   const [modifierProduct, setModifierProduct] = useState<Product | null>(null);
   const [editingModifierCartKey, setEditingModifierCartKey] = useState<string | null>(null);
-  const [showCameraScanner, setShowCameraScanner] = useState(false);
+  const [registerMode, setRegisterMode] = useState<'catalog' | 'scan'>('catalog');
   const [quickCreateBarcode, setQuickCreateBarcode] = useState<string | null>(null);
   const [scannerMuted, setScannerMuted] = useState<boolean>(() => loadScannerMuted());
+  const [scannerHapticsEnabled, setScannerHapticsEnabled] = useState<boolean>(() =>
+    loadScannerHapticsEnabled(),
+  );
   const [scanBanner, setScanBanner] = useState<ScanBannerState | null>(null);
+  const [lastMatchSource, setLastMatchSource] = useState<BarcodeMatchSource | null>(null);
+  const [scanPulseNonce, setScanPulseNonce] = useState(0);
+  const [recentScans, setRecentScans] = useState<RecentScanEntry[]>([]);
 
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [voiceReadbackMuted, setVoiceReadbackMuted] = useState<boolean>(() =>
@@ -179,16 +201,9 @@ export function RegisterView({
   }, [activeProducts]);
 
   const filteredProducts = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return activeProducts.filter((p) => {
       if (selectedCategory !== 'All' && p.category !== selectedCategory) return false;
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        p.category.toLowerCase().includes(q)
-      );
+      return productMatchesSearchQuery(p, searchQuery);
     });
   }, [activeProducts, selectedCategory, searchQuery]);
 
@@ -201,14 +216,14 @@ export function RegisterView({
   }, [cart]);
 
   useEffect(() => {
-    if (!scanBanner || scanBanner.kind !== 'matched') return;
+    if (registerMode === 'scan' || !scanBanner || scanBanner.kind !== 'matched') return;
     const timer = window.setTimeout(() => {
       setScanBanner((current) =>
         current && current.kind === 'matched' && current.code === scanBanner.code ? null : current,
       );
     }, 4500);
     return () => window.clearTimeout(timer);
-  }, [scanBanner]);
+  }, [registerMode, scanBanner]);
 
   const discountValue = useMemo(() => {
     if (discountType === 'none') return 0;
@@ -378,16 +393,32 @@ export function RegisterView({
     [isOnline],
   );
 
-  const findProductByCode = useCallback(
-    (list: Product[], rawCode: string): Product | undefined => {
-      const lower = rawCode.trim().toLowerCase();
-      if (!lower) return undefined;
-      return (
-        list.find((p) => p.barcode && p.barcode.trim().toLowerCase() === lower) ||
-        list.find((p) => p.sku.trim().toLowerCase() === lower)
-      );
+  const pushRecentScan = useCallback((entry: Omit<RecentScanEntry, 'id' | 'timeLabel'>) => {
+    const timeLabel = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    setRecentScans((prev) => [
+      {
+        ...entry,
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        timeLabel,
+      },
+      ...prev,
+    ].slice(0, 6));
+  }, []);
+
+  const handleExitScanMode = useCallback(() => {
+    setRegisterMode('catalog');
+  }, []);
+
+  const emitScanFeedback = useCallback(
+    (kind: 'success' | 'error') => {
+      if (!scannerMuted) playScanBeep(kind);
+      if (scannerHapticsEnabled) triggerScanHaptics(kind);
     },
-    [],
+    [scannerMuted, scannerHapticsEnabled],
   );
 
   const handleBarcodeScan = useCallback(
@@ -395,44 +426,139 @@ export function RegisterView({
       const code = rawCode.trim();
       if (!code) return;
 
-      const activeMatch = findProductByCode(activeProducts, code);
+      const activeMatch = findProductByBarcodeOrSku(activeProducts, code);
       if (!activeMatch) {
-        const inactiveMatch = findProductByCode(products, code);
-        if (!scannerMuted) playScanBeep('error');
+        const inactiveMatch = findProductByBarcodeOrSku(products, code);
+        emitScanFeedback('error');
         if (inactiveMatch) {
-          setScanBanner({ kind: 'inactive', code, product: inactiveMatch });
+          setLastMatchSource(inactiveMatch.matchType);
+          setScanBanner({ kind: 'inactive', code, product: inactiveMatch.product });
+          pushRecentScan({
+            code,
+            productName: inactiveMatch.product.name,
+            sku: inactiveMatch.product.sku,
+            status: 'inactive',
+            matchSource: inactiveMatch.matchType,
+          });
         } else {
+          setLastMatchSource(null);
           setScanBanner({ kind: 'unknown', code });
+          pushRecentScan({
+            code,
+            productName: 'Unrecognized Barcode',
+            sku: '',
+            status: 'unknown',
+            matchSource: null,
+          });
         }
         return;
       }
 
-      const inCart = cartQtyByProduct.get(activeMatch.id) || 0;
-      if (isOnline && activeMatch.trackInventory && inCart >= activeMatch.stockQty) {
-        if (!scannerMuted) playScanBeep('error');
-        setScanBanner({ kind: 'out_of_stock', code, product: activeMatch });
+      const inCart = cartQtyByProduct.get(activeMatch.product.id) || 0;
+      if (isOnline && activeMatch.product.trackInventory && inCart >= activeMatch.product.stockQty) {
+        emitScanFeedback('error');
+        setLastMatchSource(activeMatch.matchType);
+        setScanBanner({ kind: 'out_of_stock', code, product: activeMatch.product });
+        pushRecentScan({
+          code,
+          productName: activeMatch.product.name,
+          sku: activeMatch.product.sku,
+          status: 'out_of_stock',
+          matchSource: activeMatch.matchType,
+        });
         return;
       }
 
-      const defaultMods = getDefaultModifiers(activeMatch);
-      const cartKey = addItemToCart(activeMatch, defaultMods, '', 1);
-      if (!scannerMuted) playScanBeep('success');
+      const defaultMods = getDefaultModifiers(activeMatch.product);
+      const cartKey = addItemToCart(activeMatch.product, defaultMods, '', 1);
+      emitScanFeedback('success');
+      setLastMatchSource(activeMatch.matchType);
+      setScanPulseNonce((n) => n + 1);
       setScanBanner({
         kind: 'matched',
         code,
-        product: activeMatch,
+        product: activeMatch.product,
         cartKey,
-        hasModifiers: activeMatch.modifierGroups.length > 0,
+        hasModifiers: activeMatch.product.modifierGroups.length > 0,
+      });
+      pushRecentScan({
+        code,
+        productName: activeMatch.product.name,
+        sku: activeMatch.product.sku,
+        status: 'added',
+        matchSource: activeMatch.matchType,
       });
     },
-    [activeProducts, products, findProductByCode, cartQtyByProduct, isOnline, addItemToCart, scannerMuted],
+    [
+      activeProducts,
+      products,
+      cartQtyByProduct,
+      isOnline,
+      addItemToCart,
+      emitScanFeedback,
+      pushRecentScan,
+    ],
+  );
+
+  const handleMapVendorBarcode = useCallback(
+    async (unknownCode: string, targetProduct: Product) => {
+      const updated = await assignVendorBarcodeToProduct({
+        storeId: store.id,
+        product: targetProduct,
+        vendorCode: unknownCode,
+        allProducts: products,
+      });
+
+      const inCart = cartQtyByProduct.get(updated.id) || 0;
+      if (isOnline && updated.trackInventory && inCart >= updated.stockQty) {
+        emitScanFeedback('error');
+        setLastMatchSource('vendor_barcode');
+        setScanBanner({ kind: 'out_of_stock', code: unknownCode, product: updated });
+        pushRecentScan({
+          code: unknownCode,
+          productName: updated.name,
+          sku: updated.sku,
+          status: 'out_of_stock',
+          matchSource: 'vendor_barcode',
+        });
+        return;
+      }
+
+      const defaultMods = getDefaultModifiers(updated);
+      const cartKey = addItemToCart(updated, defaultMods, '', 1);
+      emitScanFeedback('success');
+      setLastMatchSource('vendor_barcode');
+      setScanPulseNonce((n) => n + 1);
+      setScanBanner({
+        kind: 'matched',
+        code: unknownCode,
+        product: updated,
+        cartKey,
+        hasModifiers: updated.modifierGroups.length > 0,
+      });
+      pushRecentScan({
+        code: unknownCode,
+        productName: updated.name,
+        sku: updated.sku,
+        status: 'mapped_added',
+        matchSource: 'vendor_barcode',
+      });
+    },
+    [
+      store.id,
+      products,
+      cartQtyByProduct,
+      isOnline,
+      emitScanFeedback,
+      addItemToCart,
+      pushRecentScan,
+    ],
   );
 
   const anyModalOpen =
     Boolean(modifierProduct) ||
     showCheckout ||
     Boolean(completedOrder) ||
-    showCameraScanner ||
     showCustomerPicker ||
     showParkedCarts ||
     showParkPrompt ||
@@ -716,13 +842,24 @@ export function RegisterView({
     });
   };
 
-  const handleToggleMute = () => {
+  const handleToggleMute = useCallback(() => {
     setScannerMuted((prev) => {
       const next = !prev;
+      if (!next) {
+        primeScannerAudio();
+      }
       saveScannerMuted(next);
       return next;
     });
-  };
+  }, []);
+
+  const handleToggleHaptics = useCallback(() => {
+    setScannerHapticsEnabled((prev) => {
+      const next = !prev;
+      saveScannerHapticsEnabled(next);
+      return next;
+    });
+  }, []);
 
   const handleProductClick = (product: Product) => {
     const inCart = cartQtyByProduct.get(product.id) || 0;
@@ -740,7 +877,7 @@ export function RegisterView({
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' && searchQuery.trim()) {
       const trimmed = searchQuery.trim();
-      const matched = findProductByCode(products, trimmed);
+      const matched = findProductByBarcodeOrSku(products, trimmed);
       const looksLikeCode = /^[a-zA-Z0-9\-_.]{4,}$/.test(trimmed);
       if (matched || looksLikeCode) {
         e.preventDefault();
@@ -999,19 +1136,43 @@ export function RegisterView({
               />
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowCameraScanner((prev) => !prev)}
-              className={`px-3.5 py-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                showCameraScanner
-                  ? 'bg-terracotta-500/15 backdrop-blur-md border-terracotta-500 text-terracotta-300'
-                  : 'glass-panel hover:border-terracotta-500/60 text-[#F1F5F9]'
-              }`}
-              title="Toggle live camera barcode scanner"
+            <div
+              role="group"
+              aria-label="Register workspace mode"
+              className="inline-flex items-center p-1 rounded-lg glass-panel border shrink-0"
             >
-              <ScanBarcode className="w-4 h-4 text-terracotta-400 shrink-0" />
-              <span>Launch Camera Scanner</span>
-            </button>
+              <button
+                type="button"
+                data-testid="register-mode-catalog"
+                aria-pressed={registerMode === 'catalog'}
+                onClick={() => setRegisterMode('catalog')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  registerMode === 'catalog'
+                    ? 'bg-[#242936] text-[#F1F5F9]'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span>Catalog Grid</span>
+              </button>
+              <button
+                type="button"
+                data-testid="register-mode-scan"
+                aria-pressed={registerMode === 'scan'}
+                onClick={() => {
+                  primeScannerAudio();
+                  setRegisterMode('scan');
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  registerMode === 'scan'
+                    ? 'bg-emerald-500/15 border border-emerald-500/50 text-emerald-300'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <ScanBarcode className="w-3.5 h-3.5 shrink-0" />
+                <span>Scan Mode</span>
+              </button>
+            </div>
 
             <button
               type="button"
@@ -1047,26 +1208,28 @@ export function RegisterView({
             </button>
           </div>
 
-          <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border overflow-x-auto">
-            {categories.map((cat) => {
-              const catAccent = getCategoryAccentStyle(cat);
-              const isSelected = selectedCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`relative px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isSelected
-                      ? catAccent.activeTab
-                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-                  }`}
-                >
-                  {cat}
-                </button>
-              );
-            })}
-          </div>
+          {registerMode === 'catalog' && (
+            <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border overflow-x-auto">
+              {categories.map((cat) => {
+                const catAccent = getCategoryAccentStyle(cat);
+                const isSelected = selectedCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat)}
+                    className={`relative px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isSelected
+                        ? catAccent.activeTab
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {voiceEnabled && (
@@ -1083,8 +1246,8 @@ export function RegisterView({
           />
         )}
 
-        {/* Scan Result Banner */}
-        {scanBanner && (
+        {/* Scan Result Banner (Catalog Grid mode) */}
+        {registerMode === 'catalog' && scanBanner && (
           <div
             className={`px-4 py-2.5 rounded-xl glass-panel border flex flex-wrap items-center justify-between gap-3 text-xs ${
               scanBanner.kind === 'matched'
@@ -1153,13 +1316,25 @@ export function RegisterView({
               )}
 
               {scanBanner.kind === 'unknown' && canManageCatalog && (
-                <button
-                  type="button"
-                  onClick={() => setQuickCreateBarcode(scanBanner.code)}
-                  className="px-3 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
-                >
-                  Quick-Create Product
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      primeScannerAudio();
+                      setRegisterMode('scan');
+                    }}
+                    className="px-3 py-1 rounded-md glass-surface border border-amber-500/50 text-amber-300 hover:bg-amber-500/10 font-medium text-xs cursor-pointer whitespace-nowrap"
+                  >
+                    Map to Existing SKU
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickCreateBarcode(scanBanner.code)}
+                    className="px-3 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+                  >
+                    Quick-Create Product
+                  </button>
+                </>
               )}
 
               <button
@@ -1174,8 +1349,34 @@ export function RegisterView({
           </div>
         )}
 
-        {/* Empty Catalog State */}
-        {activeProducts.length === 0 ? (
+        {/* Dedicated Barcode Scan Mode OR Catalog Grid */}
+        {registerMode === 'scan' ? (
+          <RegisterScanWorkspace
+            store={store}
+            activeProducts={activeProducts}
+            cartQtyByProduct={cartQtyByProduct}
+            isOnline={isOnline}
+            canManageCatalog={canManageCatalog}
+            scannerMuted={scannerMuted}
+            hapticsEnabled={scannerHapticsEnabled}
+            liveScanResult={scanBanner}
+            lastMatchSource={lastMatchSource}
+            scanPulseNonce={scanPulseNonce}
+            recentScans={recentScans}
+            onToggleMute={handleToggleMute}
+            onToggleHaptics={handleToggleHaptics}
+            onScan={handleBarcodeScan}
+            onMapVendorBarcode={handleMapVendorBarcode}
+            onEditModifiers={(product, cartKey) => {
+              setEditingModifierCartKey(cartKey);
+              setModifierProduct(product);
+            }}
+            onQuickCreate={
+              canManageCatalog ? (code) => setQuickCreateBarcode(code) : undefined
+            }
+            onExitScanMode={handleExitScanMode}
+          />
+        ) : activeProducts.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center border border-dashed border-[#242936] rounded-xl p-10 text-center space-y-4">
             <ShoppingBag className="w-8 h-8 text-[#64748B]" />
             <div className="space-y-1 max-w-sm">
@@ -1799,49 +2000,37 @@ export function RegisterView({
         />
       )}
 
-      {showCameraScanner && (
-        <CameraScannerModal
-          title="Camera Scanner"
-          mode="floating"
-          allowContinuous
-          defaultContinuous
-          currencySymbol={store.currencySymbol}
-          liveScanResult={scanBanner}
-          onEditModifiers={(product, cartKey) => {
-            setEditingModifierCartKey(cartKey);
-            setModifierProduct(product);
-          }}
-          onQuickCreate={
-            canManageCatalog
-              ? (code) => {
-                  setShowCameraScanner(false);
-                  setQuickCreateBarcode(code);
-                }
-              : undefined
-          }
-          onScan={handleBarcodeScan}
-          onClose={() => setShowCameraScanner(false)}
-        />
-      )}
-
       {canManageCatalog && quickCreateBarcode !== null && (
         <ProductEditorModal
           storeId={store.id}
           currencySymbol={store.currencySymbol}
           defaultLowStock={store.lowStockDefault}
           product={null}
+          existingProducts={products}
           initialBarcode={quickCreateBarcode}
+          staffUid={cashierUid}
+          staffName={cashierName}
           onSaved={(created) => {
             if (created.active) {
+              const code = created.barcode || created.sku;
               const defaultMods = getDefaultModifiers(created);
               const cartKey = addItemToCart(created, defaultMods, '', 1);
-              if (!scannerMuted) playScanBeep('success');
+              emitScanFeedback('success');
+              setLastMatchSource('barcode');
+              setScanPulseNonce((n) => n + 1);
               setScanBanner({
                 kind: 'matched',
-                code: created.barcode || created.sku,
+                code,
                 product: created,
                 cartKey,
                 hasModifiers: created.modifierGroups.length > 0,
+              });
+              pushRecentScan({
+                code,
+                productName: created.name,
+                sku: created.sku,
+                status: 'mapped_added',
+                matchSource: 'barcode',
               });
             } else {
               setScanBanner(null);

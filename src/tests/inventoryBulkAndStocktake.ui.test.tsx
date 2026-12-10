@@ -26,6 +26,13 @@ vi.mock('../services/posService', () => ({
   adjustProductStock: vi.fn(),
   applyBulkStocktake: vi.fn(),
   deleteProduct: vi.fn(),
+  fetchStockAdjustmentsPage: vi.fn().mockResolvedValue({
+    adjustments: [],
+    lastDoc: null,
+    hasMore: false,
+    fromOfflineFallback: false,
+  }),
+  fetchSuppliers: vi.fn().mockResolvedValue({ suppliers: [], fromOfflineFallback: false }),
   importCatalogBatch: vi.fn(),
   saveProduct: vi.fn(),
 }));
@@ -121,6 +128,14 @@ describe('InventoryView Bulk Import & Quick Stocktake UI Integration', () => {
     await user.click(screen.getByRole('button', { name: 'Bulk Import' }));
     expect(screen.getByText('Bulk Catalog Import')).toBeInTheDocument();
 
+    // Step 1 (Upload File) is active on initial modal open
+    const progressNav = screen.getByRole('navigation', { name: 'Bulk import progress' });
+    const getStepEl = (id: string) =>
+      progressNav.querySelector(`[data-step-id="${id}"]`) as HTMLElement;
+    expect(getStepEl('upload')).toHaveAttribute('data-step-status', 'active');
+    expect(getStepEl('upload')).toHaveAttribute('aria-current', 'step');
+    expect(getStepEl('map')).toHaveAttribute('data-step-status', 'upcoming');
+
     const csv = [
       'SKU,Headline,CustomDept,Unit Price,Stock Qty',
       'APP-001,Linen Atelier Apron,Apparel,50.00,14',
@@ -130,17 +145,31 @@ describe('InventoryView Bulk Import & Quick Stocktake UI Integration', () => {
     const fileInput = screen.getByLabelText('Upload CSV or Excel file') as HTMLInputElement;
     fireEvent.change(fileInput, { target: { files: [makeCsvFile(csv)] } });
 
-    // Wait for auto-mapped SKU & unmapped CustomDept/Headline to render
+    // Wait for auto-mapped SKU & unmapped CustomDept/Headline to render -> Step 2 (Map Columns) active
     expect(await screen.findByText('Column Mapping')).toBeInTheDocument();
+    expect(getStepEl('upload')).toHaveAttribute('data-step-status', 'completed');
+    expect(getStepEl('map')).toHaveAttribute('data-step-status', 'active');
+    expect(getStepEl('map')).toHaveAttribute('aria-current', 'step');
 
     // Manually map 'Product Title' -> Headline (index 1) and 'Category' -> CustomDept (index 2)
     await user.selectOptions(screen.getByLabelText(/Product Title/i), '1');
     await user.selectOptions(screen.getByLabelText(/Category/i), '2');
 
-    // Summary preview highlights Create vs Update rows and Current -> New diffs
+    // Step 2 completes and Step 3 (Review Preview) becomes active
+    expect(getStepEl('map')).toHaveAttribute('data-step-status', 'completed');
+    expect(getStepEl('preview')).toHaveAttribute('data-step-status', 'active');
+    expect(getStepEl('preview')).toHaveAttribute('aria-current', 'step');
+
+    // Summary preview renders color-coded Create vs Update badges and Current -> New diffs
     expect(screen.getByText('Summary Preview')).toBeInTheDocument();
     expect(screen.getByText('Existing SKU')).toBeInTheDocument();
     expect(screen.getByText('New SKU')).toBeInTheDocument();
+    const updateBadges = document.querySelectorAll('[data-operation-badge="update"]');
+    const createBadges = document.querySelectorAll('[data-operation-badge="create"]');
+    expect(updateBadges).toHaveLength(1);
+    expect(createBadges).toHaveLength(1);
+    expect(updateBadges[0].className).toContain('amber');
+    expect(createBadges[0].className).toContain('sage');
     expect(screen.getAllByText('$48.00').length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText('$50.00').length).toBeGreaterThanOrEqual(1);
 
@@ -153,22 +182,31 @@ describe('InventoryView Bulk Import & Quick Stocktake UI Integration', () => {
     // In Update mode (default): 1 Update (APP-001) + 1 Create (HOME-09)
     expect(screen.getByRole('button', { name: 'Import 2 Products' })).toBeInTheDocument();
 
-    // Toggle to Skip Existing SKUs: only 1 Create (HOME-09)
+    // Toggle to Skip Existing SKUs: APP-001 badge switches to Skip, only 1 Create (HOME-09)
     await user.click(screen.getByRole('button', { name: 'Skip Existing SKUs' }));
     expect(screen.getByText('Existing SKU skipped')).toBeInTheDocument();
+    expect(document.querySelectorAll('[data-operation-badge="skip"]')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Import 1 Product' })).toBeInTheDocument();
 
-    // Switch back to Update Existing SKUs and click Import -> opens Confirmation Dialog first
+    // Switch back to Update Existing SKUs and click Import -> opens Confirmation Dialog & activates Step 4
     await user.click(screen.getByRole('button', { name: 'Update Existing SKUs' }));
     await user.click(screen.getByRole('button', { name: 'Import 2 Products' }));
 
     const confirmDialog = screen.getByRole('dialog', { name: 'Confirm Catalog Import' });
     expect(confirmDialog).toBeInTheDocument();
+    expect(getStepEl('preview')).toHaveAttribute('data-step-status', 'completed');
+    expect(getStepEl('confirm')).toHaveAttribute('data-step-status', 'active');
+    expect(getStepEl('confirm')).toHaveAttribute('aria-current', 'step');
+    expect(confirmDialog.querySelector('[data-operation-badge="create"]')).toBeInTheDocument();
+    expect(
+      confirmDialog.querySelectorAll('[data-operation-badge="update"]').length,
+    ).toBeGreaterThanOrEqual(2);
     expect(mockedImportBatch).not.toHaveBeenCalled();
 
-    // Canceling confirmation returns to preview without committing
+    // Canceling confirmation returns to Step 3 (preview) without committing
     await user.click(screen.getByRole('button', { name: 'Back to Preview' }));
     expect(screen.queryByRole('dialog', { name: 'Confirm Catalog Import' })).not.toBeInTheDocument();
+    expect(getStepEl('preview')).toHaveAttribute('data-step-status', 'active');
     expect(mockedImportBatch).not.toHaveBeenCalled();
 
     // Confirm & Import commits batch
@@ -223,8 +261,22 @@ describe('InventoryView Bulk Import & Quick Stocktake UI Integration', () => {
 
     expect(mockedApplyStocktake).toHaveBeenCalledWith(
       'store_1',
-      [{ productId: 'prod_2', newStockQty: 12 }],
+      [
+        {
+          productId: 'prod_2',
+          sku: 'CER-002',
+          productName: 'Ceramic Pour-Over',
+          previousQty: 2,
+          newStockQty: 12,
+        },
+      ],
       expect.any(Function),
+      {
+        reasonCode: 'restock',
+        note: '',
+        staffUid: 'mgr_1',
+        staffName: 'mgr@store.test',
+      },
     );
     expect(await screen.findByText('Stocktake saved: updated 1 SKU.')).toBeInTheDocument();
   });
@@ -300,10 +352,16 @@ describe('InventoryView Bulk Import & Quick Stocktake UI Integration', () => {
     expect(progressBar).toHaveAttribute('aria-valuemax', '2');
     expect(screen.getByRole('status')).toHaveTextContent('Uploading 2 products to Firestore...');
     expect(screen.getByText('0 / 2 (0%)')).toBeInTheDocument();
+    const executeStep = screen
+      .getByRole('navigation', { name: 'Bulk import progress' })
+      .querySelector('[data-step-id="execute"]') as HTMLElement;
+    expect(executeStep).toHaveAttribute('data-step-status', 'active');
+    expect(executeStep).toHaveTextContent('0 / 2 saved');
 
     // Emit batch progress update (1 / 2 -> 50%)
     capturedProgress?.(1, 2);
     expect(await screen.findByText('1 / 2 (50%)')).toBeInTheDocument();
+    expect(executeStep).toHaveTextContent('1 / 2 saved');
     expect(progressBar).toHaveAttribute('aria-valuenow', '1');
     expect(screen.getByText('1 / 2 processed (50%)')).toBeInTheDocument();
 
@@ -367,6 +425,11 @@ describe('InventoryView Bulk Import & Quick Stocktake UI Integration', () => {
     expect(alertToast).toHaveTextContent('Uploaded 1 product; 1 failed');
     expect(screen.getByText('Bulk Catalog Import')).toBeInTheDocument();
     expect(screen.getByText('1 row failed to upload to Firestore')).toBeInTheDocument();
+    const executeErrorStep = screen
+      .getByRole('navigation', { name: 'Bulk import progress' })
+      .querySelector('[data-step-id="execute"]') as HTMLElement;
+    expect(executeErrorStep).toHaveAttribute('data-step-status', 'error');
+    expect(executeErrorStep).toHaveTextContent('1 row failed');
 
     const downloadBtn = screen.getByRole('button', { name: 'Download Error Report' });
     await user.click(downloadBtn);

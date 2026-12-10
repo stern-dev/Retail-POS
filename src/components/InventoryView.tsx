@@ -1,29 +1,118 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, ClipboardCheck, Edit2, FileSpreadsheet, Plus, Search, Trash2, X } from 'lucide-react';
-import { Product, Store } from '../types/pos';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Barcode,
+  Building2,
+  Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Edit2,
+  FileSpreadsheet,
+  History,
+  Package,
+  PackagePlus,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  Product,
+  SCHEMA_LIMITS,
+  StockAdjustmentReason,
+  Store,
+  Supplier,
+} from '../types/pos';
+import { auth } from '../lib/firebase';
 import { formatCents } from '../lib/format';
-import { adjustProductStock, deleteProduct } from '../services/posService';
+import {
+  defaultReasonForAdjustment,
+  getStockAdjustmentReasonMeta,
+  STOCK_ADJUSTMENT_REASON_OPTIONS,
+} from '../lib/stockAdjustment';
+import { adjustProductStock, deleteProduct, fetchSuppliers } from '../services/posService';
+import { productMatchesSearchQuery } from '../lib/barcodeMatching';
 import { getCategoryAccentStyle } from '../lib/themeAccents';
 import { ProductEditorModal } from './ProductEditorModal';
 import { BulkImportModal } from './BulkImportModal';
 import { QuickStocktakeSheet } from './QuickStocktakeSheet';
+import { StockAdjustmentLog } from './StockAdjustmentLog';
+import { BarcodeLabelModal } from './BarcodeLabelModal';
+import { PurchaseOrdersTab } from './PurchaseOrdersTab';
+import { SuppliersTab } from './SuppliersTab';
 
 interface InventoryViewProps {
   store: Store;
   products: Product[];
   isOnline?: boolean;
+  canManageCatalog?: boolean;
+  staffUid?: string;
+  staffName?: string;
 }
 
 type StockFilter = 'all' | 'low' | 'out' | 'inactive';
+type InventorySubTab = 'catalog' | 'po' | 'suppliers' | 'log';
 
-export function InventoryView({ store, products, isOnline = true }: InventoryViewProps) {
+interface QuickAdjustDraft {
+  productId: string;
+  deltaInput: string;
+  reasonCode: StockAdjustmentReason;
+  reasonOverridden: boolean;
+  note: string;
+}
+
+export function InventoryView({
+  store,
+  products,
+  isOnline = true,
+  canManageCatalog = true,
+  staffUid,
+  staffName,
+}: InventoryViewProps) {
+  const [subTab, setSubTab] = useState<InventorySubTab>('catalog');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<StockFilter>('all');
   const [editingProduct, setEditingProduct] = useState<Product | null | undefined>(undefined);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [stocktakeOpen, setStocktakeOpen] = useState(false);
+  const [labelPrinterCounts, setLabelPrinterCounts] = useState<Record<string, number> | null>(
+    null,
+  );
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [quickAdjustDraft, setQuickAdjustDraft] = useState<QuickAdjustDraft | null>(null);
+  const [quickAdjustSaving, setQuickAdjustSaving] = useState(false);
+  const [logRefreshNonce, setLogRefreshNonce] = useState(0);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [suppliersLoading, setSuppliersLoading] = useState(false);
+  const [suppliersOfflineFallback, setSuppliersOfflineFallback] = useState(false);
+  const [pendingSupplierIdForPo, setPendingSupplierIdForPo] = useState<string | null>(null);
+
+  const resolvedStaffUid = staffUid || auth.currentUser?.uid || 'manager';
+  const resolvedStaffName =
+    staffName || auth.currentUser?.displayName || auth.currentUser?.email || 'Manager';
+
+  const loadSuppliers = useCallback(async () => {
+    if (typeof fetchSuppliers !== 'function') {
+      setSuppliers([]);
+      setSuppliersLoading(false);
+      return;
+    }
+    setSuppliersLoading(true);
+    try {
+      const res = await fetchSuppliers(store.id);
+      setSuppliers(res.suppliers);
+      setSuppliersOfflineFallback(res.fromOfflineFallback);
+    } catch {
+      setSuppliersOfflineFallback(!isOnline);
+    } finally {
+      setSuppliersLoading(false);
+    }
+  }, [store.id, isOnline]);
+
+  useEffect(() => {
+    void loadSuppliers();
+  }, [loadSuppliers]);
 
   useEffect(() => {
     if (!bannerNotice) return;
@@ -45,7 +134,6 @@ export function InventoryView({ store, products, isOnline = true }: InventoryVie
   }, [products]);
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return products.filter((p) => {
       if (filter === 'low' && (!p.trackInventory || p.stockQty === 0 || p.stockQty > p.lowStockThreshold)) {
         return false;
@@ -56,19 +144,77 @@ export function InventoryView({ store, products, isOnline = true }: InventoryVie
       if (filter === 'inactive' && p.active) {
         return false;
       }
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        p.category.toLowerCase().includes(q)
-      );
+      return productMatchesSearchQuery(p, search);
     });
   }, [products, filter, search]);
 
-  const handleAdjust = async (product: Product, delta: number) => {
-    const next = Math.max(0, product.stockQty + delta);
-    await adjustProductStock(store.id, product.id, next);
+  const openQuickAdjustPopover = (product: Product, initialDelta: number) => {
+    setActionError(null);
+    setQuickAdjustDraft({
+      productId: product.id,
+      deltaInput: initialDelta > 0 ? `+${initialDelta}` : String(initialDelta),
+      reasonCode: defaultReasonForAdjustment(initialDelta, 'quick_button'),
+      reasonOverridden: false,
+      note: '',
+    });
+  };
+
+  const handleInstantRestock10 = async (product: Product) => {
+    if (!isOnline || quickAdjustSaving) return;
+    setActionError(null);
+    setQuickAdjustSaving(true);
+    try {
+      const next = Math.min(1000000, product.stockQty + 10);
+      await adjustProductStock(store.id, product.id, next, {
+        reasonCode: 'restock',
+        note: '',
+        source: 'quick_button',
+        previousQty: product.stockQty,
+        sku: product.sku,
+        productName: product.name,
+        staffUid: resolvedStaffUid,
+        staffName: resolvedStaffName,
+      });
+      setLogRefreshNonce((n) => n + 1);
+      setBannerNotice(`Stock adjusted: ${product.name} +10 (Restock).`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to adjust stock quantity.');
+    } finally {
+      setQuickAdjustSaving(false);
+    }
+  };
+
+  const handleCommitQuickAdjust = async (product: Product) => {
+    if (!quickAdjustDraft || !isOnline || quickAdjustSaving) return;
+    const raw = quickAdjustDraft.deltaInput.trim();
+    const parsedDelta = /^[+-]?\d+$/.test(raw) ? Number.parseInt(raw, 10) : 0;
+    const nextQty = Math.min(1000000, Math.max(0, product.stockQty + parsedDelta));
+    const actualDelta = nextQty - product.stockQty;
+    if (actualDelta === 0) return;
+
+    setQuickAdjustSaving(true);
+    setActionError(null);
+    try {
+      await adjustProductStock(store.id, product.id, nextQty, {
+        reasonCode: quickAdjustDraft.reasonCode,
+        note: quickAdjustDraft.note,
+        source: 'quick_button',
+        previousQty: product.stockQty,
+        sku: product.sku,
+        productName: product.name,
+        staffUid: resolvedStaffUid,
+        staffName: resolvedStaffName,
+      });
+      const reasonLabel = getStockAdjustmentReasonMeta(quickAdjustDraft.reasonCode).label;
+      const signed = actualDelta > 0 ? `+${actualDelta}` : String(actualDelta);
+      setQuickAdjustDraft(null);
+      setLogRefreshNonce((n) => n + 1);
+      setBannerNotice(`Stock adjusted: ${product.name} ${signed} (${reasonLabel}).`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to save stock adjustment.');
+    } finally {
+      setQuickAdjustSaving(false);
+    }
   };
 
   const handleDelete = async (productId: string) => {
@@ -82,7 +228,10 @@ export function InventoryView({ store, products, isOnline = true }: InventoryVie
         storeId={store.id}
         products={products}
         isOnline={isOnline}
+        staffUid={resolvedStaffUid}
+        staffName={resolvedStaffName}
         onApplied={(updatedCount) => {
+          setLogRefreshNonce((n) => n + 1);
           setBannerNotice(`Stocktake saved: updated ${updatedCount} SKU${updatedCount === 1 ? '' : 's'}.`);
         }}
         onClose={() => setStocktakeOpen(false)}
@@ -93,44 +242,127 @@ export function InventoryView({ store, products, isOnline = true }: InventoryVie
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-[#F1F5F9]">Inventory & Catalog</h1>
-          <p className="text-xs text-[#94A3B8] mt-0.5">
-            Track on-hand quantities, restock low-inventory SKUs, and manage item modifiers.
-          </p>
+        <div className="space-y-2">
+          <div>
+            <h1 className="text-xl font-semibold text-[#F1F5F9]">Inventory & Catalog</h1>
+            <p className="text-xs text-[#94A3B8] mt-0.5">
+              Track on-hand quantities, restock low-inventory SKUs, and audit manual stock adjustments.
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Inventory sections"
+            className="inline-flex items-center gap-1 p-1 rounded-lg glass-panel border overflow-x-auto max-w-full"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'catalog'}
+              onClick={() => setSubTab('catalog')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'catalog'
+                  ? 'bg-[#242936] text-amber-300'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              Catalog
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'po'}
+              onClick={() => setSubTab('po')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'po'
+                  ? 'bg-[#242936] text-emerald-300'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              <PackagePlus className="w-3.5 h-3.5" />
+              Purchase Orders
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'suppliers'}
+              onClick={() => setSubTab('suppliers')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'suppliers'
+                  ? 'bg-[#242936] text-amber-300'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Suppliers
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'log'}
+              onClick={() => setSubTab('log')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'log'
+                  ? 'bg-[#242936] text-sage-300'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              Adjustment Log
+            </button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setBannerNotice(null);
-              setStocktakeOpen(true);
-            }}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-sage-500/60 cursor-pointer whitespace-nowrap"
-          >
-            <ClipboardCheck className="w-4 h-4 text-sage-400" />
-            Stocktake Sheet
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setBannerNotice(null);
-              setShowBulkImport(true);
-            }}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-amber-400" />
-            Bulk Import
-          </button>
-          <button
-            type="button"
-            onClick={() => setEditingProduct(null)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            Add Product
-          </button>
-        </div>
+
+        {subTab === 'catalog' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBannerNotice(null);
+                setLabelPrinterCounts({});
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap"
+            >
+              <Barcode className="w-4 h-4 text-amber-400" />
+              Print Labels
+            </button>
+            {canManageCatalog && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBannerNotice(null);
+                    setStocktakeOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-sage-500/60 cursor-pointer whitespace-nowrap"
+                >
+                  <ClipboardCheck className="w-4 h-4 text-sage-400" />
+                  Stocktake Sheet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBannerNotice(null);
+                    setShowBulkImport(true);
+                  }}
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-amber-400" />
+                  Bulk Import
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Product
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {bannerNotice && (
@@ -154,223 +386,456 @@ export function InventoryView({ store, products, isOnline = true }: InventoryVie
         </div>
       )}
 
-      {/* 4-column KPI strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-xl glass-panel border">
-          <p className="text-xs text-[#94A3B8]">Total SKUs</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
-            {stats.totalSkus}
-          </p>
+      {actionError && (
+        <div
+          role="alert"
+          className="px-4 py-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center justify-between gap-3"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-red-200 hover:text-white font-medium cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
-        <div className="p-4 rounded-xl glass-panel border">
-          <p className="text-xs text-[#94A3B8]">Tracked Units On Hand</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-sage-400 mt-1">
-            {stats.totalUnits}
-          </p>
-        </div>
-        <div className="p-4 rounded-xl glass-panel border">
-          <p className="text-xs text-[#94A3B8]">Low Stock Alerts</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-amber-400 mt-1">
-            {stats.lowCount}
-          </p>
-        </div>
-        <div className="p-4 rounded-xl glass-panel border">
-          <p className="text-xs text-[#94A3B8]">Out of Stock</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-red-400 mt-1">
-            {stats.outCount}
-          </p>
-        </div>
-      </div>
+      )}
 
-      {/* Filter & Search Bar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by SKU, barcode, name, or category..."
-            className="w-full pl-10 pr-4 py-2 rounded-lg glass-panel border text-sm text-[#F1F5F9] focus:outline-none focus:border-sage-500"
-          />
-        </div>
+      {subTab === 'log' ? (
+        <StockAdjustmentLog
+          storeId={store.id}
+          isOnline={isOnline}
+          refreshNonce={logRefreshNonce}
+          onBackToCatalog={() => setSubTab('catalog')}
+        />
+      ) : subTab === 'po' ? (
+        <PurchaseOrdersTab
+          store={store}
+          products={products}
+          suppliers={suppliers}
+          initialCreateSupplierId={pendingSupplierIdForPo}
+          onConsumeInitialSupplier={() => setPendingSupplierIdForPo(null)}
+          isOnline={isOnline}
+          canManageCatalog={canManageCatalog}
+          staffUid={resolvedStaffUid}
+          staffName={resolvedStaffName}
+          onAdjustmentsCommitted={() => setLogRefreshNonce((n) => n + 1)}
+          onPrintLabels={(counts) => setLabelPrinterCounts(counts)}
+        />
+      ) : subTab === 'suppliers' ? (
+        <SuppliersTab
+          storeId={store.id}
+          suppliers={suppliers}
+          loading={suppliersLoading}
+          offlineFallback={suppliersOfflineFallback}
+          products={products}
+          isOnline={isOnline}
+          canManageCatalog={canManageCatalog}
+          staffUid={resolvedStaffUid}
+          onRefresh={() => void loadSuppliers()}
+          onSupplierSaved={(saved) => {
+            setSuppliers((prev) => {
+              const exists = prev.some((s) => s.id === saved.id);
+              const next = exists
+                ? prev.map((s) => (s.id === saved.id ? saved : s))
+                : [...prev, saved];
+              return [...next].sort((a, b) => a.name.localeCompare(b.name));
+            });
+            setBannerNotice(`Supplier saved: ${saved.name}.`);
+          }}
+          onSupplierActiveChanged={(supplierId, nextActive) => {
+            setSuppliers((prev) =>
+              prev.map((s) => (s.id === supplierId ? { ...s, active: nextActive } : s)),
+            );
+          }}
+          onSupplierDeleted={(supplierId) => {
+            setSuppliers((prev) => prev.filter((s) => s.id !== supplierId));
+          }}
+          onCreatePoForSupplier={(supplier) => {
+            setPendingSupplierIdForPo(supplier.id);
+            setSubTab('po');
+          }}
+        />
+      ) : (
+        <>
+          {/* 4-column KPI strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-4 rounded-xl glass-panel border">
+              <p className="text-xs text-[#94A3B8]">Total SKUs</p>
+              <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
+                {stats.totalSkus}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl glass-panel border">
+              <p className="text-xs text-[#94A3B8]">Tracked Units On Hand</p>
+              <p className="text-2xl font-mono font-semibold tabular-nums text-sage-400 mt-1">
+                {stats.totalUnits}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl glass-panel border">
+              <p className="text-xs text-[#94A3B8]">Low Stock Alerts</p>
+              <p className="text-2xl font-mono font-semibold tabular-nums text-amber-400 mt-1">
+                {stats.lowCount}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl glass-panel border">
+              <p className="text-xs text-[#94A3B8]">Out of Stock</p>
+              <p className="text-2xl font-mono font-semibold tabular-nums text-red-400 mt-1">
+                {stats.outCount}
+              </p>
+            </div>
+          </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border overflow-x-auto">
-          {(
-            [
-              { id: 'all', label: 'All Items' },
-              { id: 'low', label: `Low Stock (${stats.lowCount})` },
-              { id: 'out', label: `Out of Stock (${stats.outCount})` },
-              { id: 'inactive', label: 'Hidden' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                filter === tab.id
-                  ? 'bg-[#242936] text-sage-300'
-                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
+          {/* Filter & Search Bar */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter by SKU, barcode, name, or category..."
+                className="w-full pl-10 pr-4 py-2 rounded-lg glass-panel border text-sm text-[#F1F5F9] focus:outline-none focus:border-sage-500"
+              />
+            </div>
 
-      {/* Inventory Table */}
-      <div className="glass-panel border rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-white/[0.08] text-xs font-medium text-[#94A3B8] glass-inset">
-                <th className="py-3 px-4">SKU</th>
-                <th className="py-3 px-4">Product</th>
-                <th className="py-3 px-4">Category</th>
-                <th className="py-3 px-4 text-right">Price</th>
-                <th className="py-3 px-4 text-right">Stock</th>
-                <th className="py-3 px-4">Status</th>
-                <th className="py-3 px-4 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#242936] text-sm">
-              {filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-xs text-[#64748B]">
-                    No inventory items match your filter.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((product) => {
-                  const isOut = product.trackInventory && product.stockQty === 0;
-                  const isLow =
-                    product.trackInventory &&
-                    product.stockQty > 0 &&
-                    product.stockQty <= product.lowStockThreshold;
-                  const catAccent = getCategoryAccentStyle(product.category);
+            <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border overflow-x-auto">
+              {(
+                [
+                  { id: 'all', label: 'All Items' },
+                  { id: 'low', label: `Low Stock (${stats.lowCount})` },
+                  { id: 'out', label: `Out of Stock (${stats.outCount})` },
+                  { id: 'inactive', label: 'Hidden' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    filter === tab.id
+                      ? 'bg-[#242936] text-sage-300'
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
 
-                  return (
-                    <tr key={product.id} className="hover:bg-[#171B23]/60 transition-colors">
-                      <td className="py-3 px-4 font-mono text-xs text-[#94A3B8] whitespace-nowrap">
-                        <div>{product.sku}</div>
-                        {product.barcode && (
-                          <div className="text-[11px] text-[#64748B]">{product.barcode}</div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-[#F1F5F9]">{product.name}</p>
-                        {product.modifierGroups.length > 0 && (
-                          <p className="text-[11px] text-[#64748B]">
-                            {product.modifierGroups.map((g) => g.name).join(' · ')}
-                          </p>
-                        )}
-                      </td>
-                      <td className={`py-3 px-4 text-xs font-medium whitespace-nowrap ${catAccent.text}`}>
-                        {product.category}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-[#F1F5F9] whitespace-nowrap">
-                        {formatCents(product.priceCents, store.currencySymbol)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                        {product.trackInventory ? (
-                          <span className="text-[#F1F5F9]">{product.stockQty}</span>
-                        ) : (
-                          <span className="text-[#64748B]">Untracked</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-xs whitespace-nowrap">
-                        {!product.active ? (
-                          <span className="text-[#64748B]">Hidden</span>
-                        ) : !product.trackInventory ? (
-                          <span className="text-sage-400">Available</span>
-                        ) : isOut ? (
-                          <span className="text-red-400 font-medium">Out of Stock</span>
-                        ) : isLow ? (
-                          <span className="text-amber-400 font-medium">Low Stock</span>
-                        ) : (
-                          <span className="text-sage-400">In Stock</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          {product.trackInventory && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleAdjust(product, -1)}
-                                className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono text-[#CBD5E1] hover:border-[#363E52] cursor-pointer"
-                                title="Subtract 1"
-                              >
-                                -1
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleAdjust(product, 1)}
-                                className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono text-[#CBD5E1] hover:border-[#363E52] cursor-pointer"
-                                title="Add 1"
-                              >
-                                +1
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleAdjust(product, 10)}
-                                className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono text-sage-300 hover:border-sage-500/60 cursor-pointer"
-                                title="Restock +10"
-                              >
-                                +10
-                              </button>
-                            </>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => setEditingProduct(product)}
-                            className="p-1.5 rounded text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-[#090B0E] cursor-pointer"
-                            aria-label="Edit product"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          {deletingId === product.id ? (
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(product.id)}
-                              className="px-2 py-1 rounded bg-red-500/20 text-red-300 text-xs font-medium cursor-pointer"
-                            >
-                              Confirm
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setDeletingId(product.id)}
-                              className="p-1.5 rounded text-[#64748B] hover:text-red-400 cursor-pointer"
-                              aria-label="Delete product"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+          {/* Inventory Table */}
+          <div className="glass-panel border rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-white/[0.08] text-xs font-medium text-[#94A3B8] glass-inset">
+                    <th className="py-3 px-4">SKU</th>
+                    <th className="py-3 px-4">Product</th>
+                    <th className="py-3 px-4">Category</th>
+                    <th className="py-3 px-4 text-right">Price</th>
+                    <th className="py-3 px-4 text-right">Stock</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#242936] text-sm">
+                  {filtered.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-10 text-center text-xs text-[#64748B]">
+                        No inventory items match your filter.
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                  ) : (
+                    filtered.map((product) => {
+                      const isOut = product.trackInventory && product.stockQty === 0;
+                      const isLow =
+                        product.trackInventory &&
+                        product.stockQty > 0 &&
+                        product.stockQty <= product.lowStockThreshold;
+                      const catAccent = getCategoryAccentStyle(product.category);
+                      const isQuickOpen = quickAdjustDraft?.productId === product.id;
 
-      {editingProduct !== undefined && (
+                      const parsedDraftDelta =
+                        isQuickOpen && /^[+-]?\d+$/.test(quickAdjustDraft.deltaInput.trim())
+                          ? Number.parseInt(quickAdjustDraft.deltaInput.trim(), 10)
+                          : 0;
+                      const draftNewQty = Math.min(
+                        1000000,
+                        Math.max(0, product.stockQty + parsedDraftDelta),
+                      );
+                      const draftActualDelta = draftNewQty - product.stockQty;
+
+                      return (
+                        <React.Fragment key={product.id}>
+                          <tr className="hover:bg-[#171B23]/60 transition-colors">
+                            <td className="py-3 px-4 font-mono text-xs text-[#94A3B8] whitespace-nowrap">
+                              <div>{product.sku}</div>
+                              {product.barcode && (
+                                <div className="text-[11px] text-[#64748B]">{product.barcode}</div>
+                              )}
+                              {product.vendorBarcodes && product.vendorBarcodes.length > 0 && (
+                                <div className="text-[11px] text-emerald-400/90">
+                                  +{product.vendorBarcodes.length} vendor alias{product.vendorBarcodes.length === 1 ? '' : 'es'}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <p className="font-medium text-[#F1F5F9]">{product.name}</p>
+                              {(product.modifierGroups.length > 0 ||
+                                product.defaultSupplierName ||
+                                typeof product.costCents === 'number') && (
+                                <p className="text-[11px] text-[#64748B]">
+                                  {[
+                                    product.defaultSupplierName || '',
+                                    typeof product.costCents === 'number'
+                                      ? `Cost ${formatCents(product.costCents, store.currencySymbol)}`
+                                      : '',
+                                    product.modifierGroups.length > 0
+                                      ? product.modifierGroups.map((g) => g.name).join(' · ')
+                                      : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              )}
+                            </td>
+                            <td className={`py-3 px-4 text-xs font-medium whitespace-nowrap ${catAccent.text}`}>
+                              {product.category}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums text-[#F1F5F9] whitespace-nowrap">
+                              {formatCents(product.priceCents, store.currencySymbol)}
+                            </td>
+                            <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
+                              {product.trackInventory ? (
+                                <span className="text-[#F1F5F9]">{product.stockQty}</span>
+                              ) : (
+                                <span className="text-[#64748B]">Untracked</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-xs whitespace-nowrap">
+                              {!product.active ? (
+                                <span className="text-[#64748B]">Hidden</span>
+                              ) : !product.trackInventory ? (
+                                <span className="text-sage-400">Available</span>
+                              ) : isOut ? (
+                                <span className="text-red-400 font-medium">Out of Stock</span>
+                              ) : isLow ? (
+                                <span className="text-amber-400 font-medium">Low Stock</span>
+                              ) : (
+                                <span className="text-sage-400">In Stock</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setLabelPrinterCounts({ [product.id]: 1 })}
+                                  className="p-1.5 rounded text-[#94A3B8] hover:text-amber-300 hover:bg-[#090B0E] cursor-pointer"
+                                  aria-label={`Print barcode label for ${product.name}`}
+                                  title="Print barcode label"
+                                >
+                                  <Barcode className="w-3.5 h-3.5" />
+                                </button>
+                                {canManageCatalog && (
+                                  <>
+                                    {product.trackInventory && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => openQuickAdjustPopover(product, -1)}
+                                          disabled={!isOnline || product.stockQty === 0 || quickAdjustSaving}
+                                          aria-label={`Subtract stock for ${product.name}`}
+                                          className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono text-[#CBD5E1] hover:border-[#363E52] disabled:opacity-40 cursor-pointer"
+                                          title="Adjust down with reason code"
+                                        >
+                                          -1
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openQuickAdjustPopover(product, 1)}
+                                          disabled={!isOnline || quickAdjustSaving}
+                                          aria-label={`Add stock for ${product.name}`}
+                                          className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono text-[#CBD5E1] hover:border-[#363E52] disabled:opacity-40 cursor-pointer"
+                                          title="Adjust up with reason code"
+                                        >
+                                          +1
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => void handleInstantRestock10(product)}
+                                          disabled={!isOnline || quickAdjustSaving}
+                                          aria-label={`Restock +10 for ${product.name}`}
+                                          className="px-2 py-1 rounded bg-[#090B0E] border border-[#242936] text-xs font-mono text-sage-300 hover:border-sage-500/60 disabled:opacity-40 cursor-pointer"
+                                          title="Restock +10"
+                                        >
+                                          +10
+                                        </button>
+                                      </>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingProduct(product)}
+                                      className="p-1.5 rounded text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-[#090B0E] cursor-pointer"
+                                      aria-label="Edit product"
+                                    >
+                                      <Edit2 className="w-3.5 h-3.5" />
+                                    </button>
+                                    {deletingId === product.id ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDelete(product.id)}
+                                        className="px-2 py-1 rounded bg-red-500/20 text-red-300 text-xs font-medium cursor-pointer"
+                                      >
+                                        Confirm
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setDeletingId(product.id)}
+                                        className="p-1.5 rounded text-[#64748B] hover:text-red-400 cursor-pointer"
+                                        aria-label="Delete product"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+
+                          {isQuickOpen && quickAdjustDraft && (
+                            <tr className="bg-[#0D1015]/90">
+                              <td colSpan={7} className="px-4 py-3">
+                                <div className="flex flex-wrap items-center justify-between gap-3">
+                                  <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                                    <span className="font-medium text-[#F1F5F9]">
+                                      Adjust {product.name}
+                                    </span>
+                                    <span className="font-mono tabular-nums text-[#94A3B8]">
+                                      {product.stockQty} → {draftNewQty}
+                                    </span>
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={quickAdjustDraft.deltaInput}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        const num = /^[+-]?\d+$/.test(val.trim())
+                                          ? Number.parseInt(val.trim(), 10)
+                                          : 0;
+                                        setQuickAdjustDraft((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                deltaInput: val,
+                                                reasonCode:
+                                                  !prev.reasonOverridden && num !== 0
+                                                    ? defaultReasonForAdjustment(num, 'quick_button')
+                                                    : prev.reasonCode,
+                                              }
+                                            : null,
+                                        );
+                                      }}
+                                      aria-label="Quick adjustment delta"
+                                      className="w-20 px-2.5 py-1.5 rounded-lg glass-inset border text-xs font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                                    />
+                                    <select
+                                      value={quickAdjustDraft.reasonCode}
+                                      onChange={(e) =>
+                                        setQuickAdjustDraft((prev) =>
+                                          prev
+                                            ? {
+                                                ...prev,
+                                                reasonCode: e.target.value as StockAdjustmentReason,
+                                                reasonOverridden: true,
+                                              }
+                                            : null,
+                                        )
+                                      }
+                                      aria-label="Quick adjustment reason"
+                                      className="px-2.5 py-1.5 rounded-lg glass-inset border text-xs text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                                    >
+                                      {STOCK_ADJUSTMENT_REASON_OPTIONS.map((opt) => (
+                                        <option key={opt.value} value={opt.value}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <input
+                                      type="text"
+                                      value={quickAdjustDraft.note}
+                                      onChange={(e) =>
+                                        setQuickAdjustDraft((prev) =>
+                                          prev ? { ...prev, note: e.target.value } : null,
+                                        )
+                                      }
+                                      maxLength={SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX}
+                                      placeholder="Optional note (e.g. Chipped rim)..."
+                                      aria-label="Quick adjustment note"
+                                      className="w-56 px-2.5 py-1.5 rounded-lg glass-inset border text-xs text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                                    />
+                                  </div>
+
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setQuickAdjustDraft(null)}
+                                      disabled={quickAdjustSaving}
+                                      className="px-3 py-1.5 rounded-lg glass-surface border text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap"
+                                    >
+                                      Cancel
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleCommitQuickAdjust(product)}
+                                      disabled={
+                                        !isOnline || draftActualDelta === 0 || quickAdjustSaving
+                                      }
+                                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                      {quickAdjustSaving ? 'Saving...' : 'Apply Adjustment'}
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {canManageCatalog && editingProduct !== undefined && (
         <ProductEditorModal
           storeId={store.id}
           currencySymbol={store.currencySymbol}
           defaultLowStock={store.lowStockDefault}
           product={editingProduct}
+          existingProducts={products}
+          suppliers={suppliers}
+          staffUid={resolvedStaffUid}
+          staffName={resolvedStaffName}
+          onSaved={() => setLogRefreshNonce((n) => n + 1)}
+          onSaveAndPrint={(saved) => {
+            setLogRefreshNonce((n) => n + 1);
+            setEditingProduct(undefined);
+            setLabelPrinterCounts({ [saved.id]: 1 });
+          }}
           onClose={() => setEditingProduct(undefined)}
         />
       )}
 
-      {showBulkImport && (
+      {canManageCatalog && showBulkImport && (
         <BulkImportModal
           storeId={store.id}
           currencySymbol={store.currencySymbol}
@@ -390,6 +855,15 @@ export function InventoryView({ store, products, isOnline = true }: InventoryVie
             }
           }}
           onClose={() => setShowBulkImport(false)}
+        />
+      )}
+
+      {labelPrinterCounts !== null && (
+        <BarcodeLabelModal
+          store={store}
+          products={products}
+          initialSelectedCounts={labelPrinterCounts}
+          onClose={() => setLabelPrinterCounts(null)}
         />
       )}
     </div>

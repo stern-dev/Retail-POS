@@ -10,6 +10,14 @@ import { isValidExternalLogoUrl, processReceiptLogoFile } from '../lib/receiptLo
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThermalReceipt } from './ThermalReceipt';
 import { StaffManagementTab } from './StaffManagementTab';
+import { StoreActivityAuditTab } from './StoreActivityAuditTab';
+import {
+  MAX_ORDERS_PER_STAFF,
+  MIN_ORDERS_PER_STAFF,
+  resolveStoreStaffingConfig,
+  sanitizeOrdersPerStaff,
+  WEEKDAY_STAFFING_DAYS,
+} from '../lib/revenueProjections';
 
 interface StoreSettingsModalProps {
   store: Store;
@@ -20,7 +28,7 @@ interface StoreSettingsModalProps {
   onClose: () => void;
 }
 
-type SettingsTab = 'general' | 'loyalty' | 'receipt' | 'staff';
+type SettingsTab = 'general' | 'loyalty' | 'staffing' | 'receipt' | 'staff' | 'audit';
 type PreviewMode = 'thermal' | 'digital';
 
 function VisibilityToggle({
@@ -98,6 +106,18 @@ export function StoreSettingsModal({
   const [loyaltyRedeemValueInput, setLoyaltyRedeemValueInput] = useState(
     (initialLoyalty.redeemValueCents / 100).toFixed(2),
   );
+
+  const initialStaffing = useMemo(() => resolveStoreStaffingConfig(store), [store]);
+  const [staffingDefaultInput, setStaffingDefaultInput] = useState(
+    String(initialStaffing.defaultOrdersPerStaff),
+  );
+  const [staffingOverrideInputs, setStaffingOverrideInputs] = useState<Record<string, string>>(() => {
+    const out: Record<string, string> = {};
+    for (const [key, val] of Object.entries(initialStaffing.weekdayOverrides)) {
+      out[key] = String(val);
+    }
+    return out;
+  });
 
   const [logoStatus, setLogoStatus] = useState<string>('');
   const [logoError, setLogoError] = useState<string>('');
@@ -260,33 +280,59 @@ export function StoreSettingsModal({
 
     setSaving(true);
     try {
-      await updateStoreSettings(store.id, {
-        name,
-        address,
-        phone,
-        currencySymbol,
-        taxRatePercent: Number.parseFloat(taxRate) || 0,
-        lowStockDefault: Number.parseInt(lowStockDefault, 10) || 4,
-        receiptFooter,
-        receiptBusinessName,
-        receiptTagline,
-        receiptLogoUrl,
-        receiptEmail,
-        receiptWebsite,
-        receiptFooterSecondary,
-        receiptShowLogo,
-        receiptShowAddress,
-        receiptShowPhone,
-        receiptShowEmail,
-        receiptShowWebsite,
-        loyaltyEnabled,
-        loyaltyPointsPerUnit: Math.max(0, Number.parseInt(loyaltyPointsPerUnit, 10) || 0),
-        loyaltyRedeemPointsBlock: Math.max(
-          1,
-          Number.parseInt(loyaltyRedeemPointsBlock, 10) || 100,
-        ),
-        loyaltyRedeemValueCents: parseCurrencyInputToCents(loyaltyRedeemValueInput),
-      });
+      const cleanedWeekdayOverrides: Record<string, number> = {};
+      for (const day of WEEKDAY_STAFFING_DAYS) {
+        const raw = staffingOverrideInputs[day.key];
+        if (raw !== undefined) {
+          const parsed = Number.parseInt(raw, 10);
+          cleanedWeekdayOverrides[day.key] = sanitizeOrdersPerStaff(
+            Number.isFinite(parsed) ? parsed : Number.parseInt(staffingDefaultInput, 10),
+          );
+        }
+      }
+
+      const parsedDefaultStaffRatio = Number.parseInt(staffingDefaultInput, 10);
+
+      await updateStoreSettings(
+        store.id,
+        {
+          name,
+          address,
+          phone,
+          currencySymbol,
+          taxRatePercent: Number.parseFloat(taxRate) || 0,
+          lowStockDefault: Number.parseInt(lowStockDefault, 10) || 4,
+          receiptFooter,
+          receiptBusinessName,
+          receiptTagline,
+          receiptLogoUrl,
+          receiptEmail,
+          receiptWebsite,
+          receiptFooterSecondary,
+          receiptShowLogo,
+          receiptShowAddress,
+          receiptShowPhone,
+          receiptShowEmail,
+          receiptShowWebsite,
+          loyaltyEnabled,
+          loyaltyPointsPerUnit: Math.max(0, Number.parseInt(loyaltyPointsPerUnit, 10) || 0),
+          loyaltyRedeemPointsBlock: Math.max(
+            1,
+            Number.parseInt(loyaltyRedeemPointsBlock, 10) || 100,
+          ),
+          loyaltyRedeemValueCents: parseCurrencyInputToCents(loyaltyRedeemValueInput),
+          staffingDefaultOrdersPerStaff: sanitizeOrdersPerStaff(parsedDefaultStaffRatio),
+          staffingWeekdayOverrides: cleanedWeekdayOverrides,
+        },
+        {
+          previousStore: store,
+          actor: {
+            uid: userUid,
+            email: userEmail,
+            role: userRole === 'owner' ? 'owner' : 'manager',
+          },
+        },
+      );
       onClose();
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Could not save store settings.');
@@ -300,7 +346,13 @@ export function StoreSettingsModal({
       <form
         onSubmit={handleSave}
         className={`w-full ${
-          activeTab === 'receipt' ? 'max-w-4xl' : activeTab === 'staff' ? 'max-w-2xl' : 'max-w-lg'
+          activeTab === 'receipt'
+            ? 'max-w-4xl'
+            : activeTab === 'audit'
+              ? 'max-w-3xl'
+              : activeTab === 'staff' || activeTab === 'staffing'
+                ? 'max-w-2xl'
+                : 'max-w-lg'
         } glass-modal border rounded-xl overflow-hidden my-auto transition-[max-width] duration-200`}
       >
         <div className="px-6 py-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-4">
@@ -313,7 +365,7 @@ export function StoreSettingsModal({
             <div
               role="tablist"
               aria-label="Store Settings Sections"
-              className="flex items-center gap-1 p-1 glass-inset border rounded-lg"
+              className="flex flex-wrap items-center gap-1 p-1 glass-inset border rounded-lg"
             >
               <button
                 type="button"
@@ -344,6 +396,19 @@ export function StoreSettingsModal({
               <button
                 type="button"
                 role="tab"
+                aria-selected={activeTab === 'staffing'}
+                onClick={() => setActiveTab('staffing')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'staffing'
+                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                Staffing
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={activeTab === 'receipt'}
                 onClick={() => setActiveTab('receipt')}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
@@ -369,6 +434,21 @@ export function StoreSettingsModal({
                   Staff Management
                 </button>
               )}
+              {(userRole === 'owner' || userRole === 'manager') && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'audit'}
+                  onClick={() => setActiveTab('audit')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'audit'
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  Activity Audit
+                </button>
+              )}
             </div>
 
             <button
@@ -390,6 +470,8 @@ export function StoreSettingsModal({
 
         {activeTab === 'staff' && userRole === 'owner' ? (
           <StaffManagementTab store={store} ownerUid={userUid} ownerEmail={userEmail} />
+        ) : activeTab === 'audit' && (userRole === 'owner' || userRole === 'manager') ? (
+          <StoreActivityAuditTab storeId={store.id} />
         ) : activeTab === 'general' ? (
           <div className="p-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
@@ -557,6 +639,146 @@ export function StoreSettingsModal({
                   ? `Customers earn ${Math.max(0, Number.parseInt(loyaltyPointsPerUnit, 10) || 0)} pt(s) per ${currencySymbol}1 of post-discount spend and can redeem ${Math.max(1, Number.parseInt(loyaltyRedeemPointsBlock, 10) || 100)} pts for ${formatCents(parseCurrencyInputToCents(loyaltyRedeemValueInput), currencySymbol)} off their ticket.`
                   : 'Loyalty earning and redemption are paused. Existing customer point balances remain preserved.'}
               </p>
+            </div>
+          </div>
+        ) : activeTab === 'staffing' ? (
+          <div className="p-6 space-y-5 max-h-[70vh] overflow-y-auto">
+            <div className="p-4 rounded-xl glass-inset border flex flex-wrap items-center justify-between gap-4">
+              <div className="max-w-md">
+                <h3 className="text-sm font-semibold text-[#F1F5F9]">
+                  Default Orders per Staff Shift
+                </h3>
+                <p className="text-xs text-[#94A3B8] mt-0.5">
+                  Baseline transactions one associate handles per day ({MIN_ORDERS_PER_STAFF}–
+                  {MAX_ORDERS_PER_STAFF}). Applies to every weekday unless customized below.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="settings-staffing-default"
+                  data-testid="settings-staffing-default-input"
+                  type="number"
+                  min={MIN_ORDERS_PER_STAFF}
+                  max={MAX_ORDERS_PER_STAFF}
+                  value={staffingDefaultInput}
+                  onChange={(e) => setStaffingDefaultInput(e.target.value)}
+                  onBlur={() => {
+                    const parsed = Number.parseInt(staffingDefaultInput, 10);
+                    setStaffingDefaultInput(String(sanitizeOrdersPerStaff(parsed)));
+                  }}
+                  aria-label="Default orders per staff shift"
+                  className="w-20 px-3 py-2 rounded-lg glass-surface border text-sm font-mono tabular-nums text-right text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                />
+                <span className="text-xs text-[#94A3B8] whitespace-nowrap">orders / shift</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl glass-inset border overflow-hidden">
+              <div className="px-4 py-3 border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-semibold text-[#F1F5F9]">
+                    Day-of-Week Capacity Overrides
+                  </h4>
+                  <p className="text-[11px] text-[#94A3B8] mt-0.5">
+                    Tailor specific weekdays (e.g., lower capacity on high-basket weekends).
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                  {Object.keys(staffingOverrideInputs).length} custom day
+                  {Object.keys(staffingOverrideInputs).length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <div className="divide-y divide-white/[0.06]">
+                {WEEKDAY_STAFFING_DAYS.map((day) => {
+                  const overrideVal = staffingOverrideInputs[day.key];
+                  const isCustom = overrideVal !== undefined;
+                  const resolvedDefault = sanitizeOrdersPerStaff(
+                    Number.parseInt(staffingDefaultInput, 10),
+                  );
+
+                  return (
+                    <div
+                      key={day.key}
+                      data-testid={`settings-staffing-row-${day.key}`}
+                      className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-3 min-w-[160px]">
+                        <span className="font-medium text-[#F1F5F9] w-24">{day.long}</span>
+                        {isCustom ? (
+                          <span className="text-[11px] font-medium text-amber-300">
+                            Custom target
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                            Default ({resolvedDefault}/shift)
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        {isCustom ? (
+                          <>
+                            <input
+                              type="number"
+                              min={MIN_ORDERS_PER_STAFF}
+                              max={MAX_ORDERS_PER_STAFF}
+                              value={overrideVal}
+                              onChange={(e) =>
+                                setStaffingOverrideInputs((prev) => ({
+                                  ...prev,
+                                  [day.key]: e.target.value,
+                                }))
+                              }
+                              onBlur={() => {
+                                const parsed = Number.parseInt(overrideVal, 10);
+                                setStaffingOverrideInputs((prev) => ({
+                                  ...prev,
+                                  [day.key]: String(
+                                    sanitizeOrdersPerStaff(
+                                      Number.isFinite(parsed) ? parsed : resolvedDefault,
+                                    ),
+                                  ),
+                                }));
+                              }}
+                              aria-label={`${day.long} orders per staff override`}
+                              data-testid={`settings-staffing-override-${day.key}`}
+                              className="w-18 px-2.5 py-1.5 rounded-lg glass-surface border border-amber-500/40 text-xs font-mono tabular-nums text-right text-[#F1F5F9] focus:outline-none focus:border-amber-400"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStaffingOverrideInputs((prev) => {
+                                  const next = { ...prev };
+                                  delete next[day.key];
+                                  return next;
+                                })
+                              }
+                              className="px-2.5 py-1.5 rounded-lg glass-surface border text-[11px] text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              Use Default
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setStaffingOverrideInputs((prev) => ({
+                                ...prev,
+                                [day.key]: String(resolvedDefault),
+                              }))
+                            }
+                            aria-label={`Customize ${day.long} orders per staff`}
+                            className="px-3 py-1.5 rounded-lg glass-surface border text-[11px] font-medium text-[#CBD5E1] hover:text-amber-300 hover:border-amber-500/40 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                          >
+                            Customize
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         ) : (
@@ -890,7 +1112,7 @@ export function StoreSettingsModal({
             <PWAInstallButton variant="subtle" />
           </div>
           <div className="flex items-center gap-2">
-            {activeTab === 'staff' ? (
+            {activeTab === 'staff' || activeTab === 'audit' ? (
               <button
                 type="button"
                 onClick={onClose}

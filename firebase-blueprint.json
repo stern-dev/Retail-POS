@@ -122,6 +122,14 @@
           "type": "integer",
           "description": "Reward discount value in cents per redeemed block (0 to 1000000)."
         },
+        "staffingDefaultOrdersPerStaff": {
+          "type": "integer",
+          "description": "Default orders-per-staff shift capacity ratio (5 to 150)."
+        },
+        "staffingWeekdayOverrides": {
+          "type": "object",
+          "description": "Optional per-weekday orders-per-staff overrides keyed by weekday index ('0' through '6')."
+        },
         "seededStarterCatalog": {
           "type": "boolean",
           "description": "Tracks whether the boutique starter catalog has been seeded."
@@ -168,6 +176,10 @@
           "maxLength": 64,
           "description": "Optional retail barcode (UPC, EAN, Code 128, QR)."
         },
+        "vendorBarcodes": {
+          "type": "array",
+          "description": "Bounded list (max 20) of custom vendor barcode aliases mapped to this SKU."
+        },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -183,6 +195,23 @@
         "priceCents": {
           "type": "integer",
           "description": "Base retail price in integer cents."
+        },
+        "costCents": {
+          "type": "integer",
+          "description": "Optional baseline wholesale unit cost in integer cents."
+        },
+        "defaultSupplierId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional ID of the default supplier for this SKU."
+        },
+        "defaultSupplierName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Optional denormalized display name of the default supplier."
         },
         "stockQty": {
           "type": "integer",
@@ -209,6 +238,13 @@
         "active": {
           "type": "boolean",
           "description": "Whether the product appears on the active register grid."
+        },
+        "lastPoReceiptId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional ID of the last PurchaseOrder that incremented stockQty."
         },
         "createdAt": {
           "type": "string",
@@ -705,6 +741,311 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StockAdjustment": {
+      "title": "StockAdjustment",
+      "description": "Immutable manual inventory quantity adjustment audit log entry with reason code and staff attribution.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sku": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "productName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "previousQty": { "type": "integer" },
+        "newQty": { "type": "integer" },
+        "deltaQty": { "type": "integer" },
+        "reasonCode": {
+          "type": "string",
+          "enum": [
+            "restock",
+            "damaged",
+            "expired",
+            "found",
+            "shrinkage",
+            "stocktake",
+            "correction",
+            "other"
+          ]
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "source": {
+          "type": "string",
+          "enum": ["quick_button", "stocktake", "editor", "purchase_order"]
+        },
+        "purchaseOrderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "purchaseOrderNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "staffUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "staffName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "productId",
+        "sku",
+        "productName",
+        "previousQty",
+        "newQty",
+        "deltaQty",
+        "reasonCode",
+        "note",
+        "source",
+        "staffUid",
+        "staffName",
+        "createdAt"
+      ]
+    },
+    "StoreActivityAudit": {
+      "title": "StoreActivityAudit",
+      "description": "Immutable audit trail recording Store Settings configuration changes and Staff Management actions.",
+      "type": "object",
+      "properties": {
+        "section": {
+          "type": "string",
+          "enum": ["general", "loyalty", "staffing", "receipt", "staff"]
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "settings_updated",
+            "staff_invited",
+            "staff_role_changed",
+            "staff_invite_resent",
+            "staff_removed"
+          ]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorEmail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["owner", "manager"]
+        },
+        "changes": {
+          "type": "array",
+          "description": "Structured list of field-level before and after diffs (1 to 30 entries)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "section",
+        "action",
+        "summary",
+        "actorUid",
+        "actorEmail",
+        "actorRole",
+        "changes",
+        "createdAt"
+      ]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Vendor purchase order and barcode-guided shipment receiving record.",
+      "type": "object",
+      "properties": {
+        "poNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "supplierId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional linked supplier ID from the store Supplier Directory."
+        },
+        "vendorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ordered", "partial", "received", "cancelled"]
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1 to 100) of ordered and received line items."
+        },
+        "receivedEvents": {
+          "type": "array",
+          "description": "Bounded list (max 30) of committed receiving batches."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "lastReceivedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastReceivedByName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "receivedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "poNumber",
+        "vendorName",
+        "status",
+        "notes",
+        "items",
+        "receivedEvents",
+        "createdByUid",
+        "createdByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Wholesale vendor directory entry with contact details, payment terms, and lead time.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "contactName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "leadTimeDays": {
+          "type": "integer",
+          "description": "Expected delivery lead time in calendar days (0 to 365)."
+        },
+        "paymentTerms": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "contactName",
+        "email",
+        "phone",
+        "leadTimeDays",
+        "paymentTerms",
+        "notes",
+        "active",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -715,6 +1056,22 @@
     "/stores/{storeId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
       "description": "Catalog products and inventory levels for a store."
+    },
+    "/stores/{storeId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Store wholesale suppliers and vendor terms."
+    },
+    "/stores/{storeId}/purchaseOrders/{poId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Vendor purchase orders and barcode-guided receiving records."
+    },
+    "/stores/{storeId}/stockAdjustments/{adjustmentId}": {
+      "schema": { "$ref": "#/entities/StockAdjustment" },
+      "description": "Immutable audit log entries for manual stock quantity adjustments."
+    },
+    "/stores/{storeId}/activityAudit/{entryId}": {
+      "schema": { "$ref": "#/entities/StoreActivityAudit" },
+      "description": "Immutable audit log entries for Store Settings updates and Staff Management changes."
     },
     "/stores/{storeId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },

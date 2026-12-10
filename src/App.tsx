@@ -637,8 +637,15 @@ function PosWorkspace() {
             onOpenShiftModal={() => setShowShiftModal(true)}
           />
         )}
-        {activeTab === 'inventory' && canManageCatalog && (
-          <InventoryView store={store} products={displayProducts} isOnline={isOnline} />
+        {activeTab === 'inventory' && (
+          <InventoryView
+            store={store}
+            products={displayProducts}
+            isOnline={isOnline}
+            canManageCatalog={canManageCatalog}
+            staffUid={user.uid}
+            staffName={cashierName}
+          />
         )}
         {activeTab === 'orders' && (
           <OrdersView
@@ -657,6 +664,7 @@ function PosWorkspace() {
           <CustomersView
             store={store}
             customers={customers}
+            orders={displayOrders}
             canManageCustomers={canManageCustomers}
             isOnline={isOnline}
           />

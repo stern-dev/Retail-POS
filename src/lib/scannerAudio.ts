@@ -1,4 +1,5 @@
 const MUTE_STORAGE_KEY = 'counterline_scanner_muted_v1';
+const HAPTICS_STORAGE_KEY = 'counterline_scanner_haptics_v1';
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -8,13 +9,25 @@ function getAudioContext(): AudioContext | null {
     window.AudioContext ||
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!AudioCtx) return null;
-  if (!sharedAudioCtx) {
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
     sharedAudioCtx = new AudioCtx();
   }
   if (sharedAudioCtx.state === 'suspended') {
-    void sharedAudioCtx.resume();
+    void Promise.resolve(sharedAudioCtx.resume()).catch(() => {});
   }
   return sharedAudioCtx;
+}
+
+export function resetScannerAudioForTests(): void {
+  sharedAudioCtx = null;
+}
+
+export function primeScannerAudio(): void {
+  try {
+    getAudioContext();
+  } catch {
+    // Ignore audio context blocks in restricted environments
+  }
 }
 
 export function loadScannerMuted(): boolean {
@@ -30,6 +43,35 @@ export function saveScannerMuted(muted: boolean): void {
     window.localStorage.setItem(MUTE_STORAGE_KEY, muted ? 'true' : 'false');
   } catch {
     // ignore storage quota errors
+  }
+}
+
+export function loadScannerHapticsEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(HAPTICS_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function saveScannerHapticsEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(HAPTICS_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function isHapticsSupported(): boolean {
+  return typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function';
+}
+
+export function triggerScanHaptics(kind: 'success' | 'error'): boolean {
+  try {
+    if (!isHapticsSupported()) return false;
+    return navigator.vibrate(kind === 'success' ? 45 : [70, 50, 70]);
+  } catch {
+    return false;
   }
 }
 

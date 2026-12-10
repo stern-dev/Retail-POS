@@ -5,6 +5,7 @@ import {
   buildImportPreview,
   computeImportRowDiffs,
   computeStocktakeRow,
+  deriveBulkImportSteps,
   detectPriceInputMode,
   exportCatalogToCsvString,
   exportCatalogToXlsxBytes,
@@ -233,5 +234,99 @@ describe('catalogImport & stocktake utilities', () => {
     expect(
       computeStocktakeRow({ currentStockQty: 4, mode: 'restock', rawInput: '-10' }),
     ).toEqual({ hasChange: true, valid: true, newStockQty: 0, delta: -4 });
+  });
+
+  it('derives accurate 5-step progress visualizer states across the full import lifecycle', () => {
+    const base = {
+      parsing: false,
+      parseError: null,
+      hasWorkbook: false,
+      requiredFieldsMapped: false,
+      hasActionableRows: false,
+      blockingErrorCount: 0,
+      confirmDialogOpen: false,
+      importing: false,
+      uploadFailuresCount: 0,
+      submitError: null,
+      progress: null,
+    };
+
+    expect(deriveBulkImportSteps(base).map((s) => s.status)).toEqual([
+      'active',
+      'upcoming',
+      'upcoming',
+      'upcoming',
+      'upcoming',
+    ]);
+
+    expect(
+      deriveBulkImportSteps({ ...base, parseError: 'Corrupt file' }).map((s) => s.status),
+    ).toEqual(['error', 'upcoming', 'upcoming', 'upcoming', 'upcoming']);
+
+    expect(
+      deriveBulkImportSteps({ ...base, hasWorkbook: true, requiredFieldsMapped: false }).map(
+        (s) => s.status,
+      ),
+    ).toEqual(['completed', 'active', 'upcoming', 'upcoming', 'upcoming']);
+
+    const previewBlocking = deriveBulkImportSteps({
+      ...base,
+      hasWorkbook: true,
+      requiredFieldsMapped: true,
+      hasActionableRows: true,
+      blockingErrorCount: 2,
+    });
+    expect(previewBlocking.map((s) => s.status)).toEqual([
+      'completed',
+      'completed',
+      'active',
+      'upcoming',
+      'upcoming',
+    ]);
+    expect(previewBlocking[2].detail).toBe('2 errors to resolve');
+
+    expect(
+      deriveBulkImportSteps({
+        ...base,
+        hasWorkbook: true,
+        requiredFieldsMapped: true,
+        hasActionableRows: true,
+        confirmDialogOpen: true,
+      }).map((s) => s.status),
+    ).toEqual(['completed', 'completed', 'completed', 'active', 'upcoming']);
+
+    const uploading = deriveBulkImportSteps({
+      ...base,
+      hasWorkbook: true,
+      requiredFieldsMapped: true,
+      hasActionableRows: true,
+      importing: true,
+      progress: { done: 3, total: 10 },
+    });
+    expect(uploading.map((s) => s.status)).toEqual([
+      'completed',
+      'completed',
+      'completed',
+      'completed',
+      'active',
+    ]);
+    expect(uploading[4].detail).toBe('3 / 10 saved');
+
+    const failed = deriveBulkImportSteps({
+      ...base,
+      hasWorkbook: true,
+      requiredFieldsMapped: true,
+      hasActionableRows: true,
+      uploadFailuresCount: 1,
+      submitError: '1 row failed',
+    });
+    expect(failed.map((s) => s.status)).toEqual([
+      'completed',
+      'completed',
+      'completed',
+      'completed',
+      'error',
+    ]);
+    expect(failed[4].detail).toBe('1 row failed');
   });
 });

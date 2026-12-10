@@ -15,6 +15,7 @@ export const SCHEMA_LIMITS = {
   RECEIPT_FOOTER_SECONDARY_MAX: 160,
   PRODUCT_SKU_MAX: 40,
   PRODUCT_BARCODE_MAX: 64,
+  VENDOR_BARCODES_MAX: 20,
   PRODUCT_NAME_MAX: 100,
   PRODUCT_CATEGORY_MAX: 50,
   IMAGE_URL_MAX: 300,
@@ -33,6 +34,20 @@ export const SCHEMA_LIMITS = {
   CUSTOMER_NOTES_MAX: 300,
   PARKED_LABEL_MAX: 80,
   CASH_EVENT_REASON_MAX: 160,
+  ADJUSTMENT_NOTE_MAX: 200,
+  AUDIT_SUMMARY_MAX: 160,
+  AUDIT_VALUE_MAX: 220,
+  PO_VENDOR_MAX: 80,
+  PO_NUMBER_MAX: 40,
+  PO_NOTES_MAX: 300,
+  PO_ITEMS_MAX: 100,
+  PO_EVENTS_MAX: 30,
+  SUPPLIER_NAME_MAX: 80,
+  SUPPLIER_CONTACT_MAX: 80,
+  SUPPLIER_EMAIL_MAX: 120,
+  SUPPLIER_PHONE_MAX: 40,
+  SUPPLIER_TERMS_MAX: 60,
+  SUPPLIER_NOTES_MAX: 300,
 } as const;
 
 export const DEFAULT_LOYALTY_CONFIG = {
@@ -80,6 +95,8 @@ export interface Store {
   loyaltyPointsPerUnit?: number;
   loyaltyRedeemPointsBlock?: number;
   loyaltyRedeemValueCents?: number;
+  staffingDefaultOrdersPerStaff?: number;
+  staffingWeekdayOverrides?: Record<string, number>;
   seededStarterCatalog: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -89,15 +106,20 @@ export interface Product {
   id: string;
   sku: string;
   barcode?: string;
+  vendorBarcodes?: string[];
   name: string;
   category: string;
   priceCents: number;
+  costCents?: number;
+  defaultSupplierId?: string | null;
+  defaultSupplierName?: string;
   stockQty: number;
   lowStockThreshold: number;
   trackInventory: boolean;
   imageUrl: string;
   modifierGroups: ModifierGroup[];
   active: boolean;
+  lastPoReceiptId?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -287,6 +309,119 @@ export interface StaffInvite {
   staffName: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export type StockAdjustmentReason =
+  | 'restock'
+  | 'damaged'
+  | 'expired'
+  | 'found'
+  | 'shrinkage'
+  | 'stocktake'
+  | 'correction'
+  | 'other';
+
+export type StockAdjustmentSource = 'quick_button' | 'stocktake' | 'editor' | 'purchase_order';
+
+export interface StockAdjustment {
+  id: string;
+  productId: string;
+  sku: string;
+  productName: string;
+  previousQty: number;
+  newQty: number;
+  deltaQty: number;
+  reasonCode: StockAdjustmentReason;
+  note: string;
+  source: StockAdjustmentSource;
+  purchaseOrderId?: string;
+  purchaseOrderNumber?: string;
+  staffUid: string;
+  staffName: string;
+  createdAt?: Timestamp | null;
+}
+
+export type PurchaseOrderStatus = 'ordered' | 'partial' | 'received' | 'cancelled';
+
+export interface PurchaseOrderItem {
+  productId: string;
+  sku: string;
+  barcode?: string;
+  productName: string;
+  orderedQty: number;
+  receivedQty: number;
+  unitCostCents?: number;
+  isExtra?: boolean;
+}
+
+export interface PurchaseOrderReceiptEvent {
+  id: string;
+  receivedAtMs: number;
+  staffUid: string;
+  staffName: string;
+  totalUnitsReceived: number;
+  extraItemsAdded: number;
+  note: string;
+}
+
+export interface Supplier {
+  id: string;
+  name: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  leadTimeDays: number;
+  paymentTerms: string;
+  notes: string;
+  active: boolean;
+  createdByUid: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  poNumber: string;
+  supplierId?: string | null;
+  vendorName: string;
+  status: PurchaseOrderStatus;
+  notes: string;
+  items: PurchaseOrderItem[];
+  receivedEvents: PurchaseOrderReceiptEvent[];
+  createdByUid: string;
+  createdByName: string;
+  lastReceivedByUid?: string;
+  lastReceivedByName?: string;
+  receivedAt?: Timestamp | null;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type StoreActivityAuditSection = 'general' | 'loyalty' | 'staffing' | 'receipt' | 'staff';
+
+export type StoreActivityAuditAction =
+  | 'settings_updated'
+  | 'staff_invited'
+  | 'staff_role_changed'
+  | 'staff_invite_resent'
+  | 'staff_removed';
+
+export interface StoreActivityAuditDiff {
+  field: string;
+  before: string;
+  after: string;
+}
+
+export interface StoreActivityAuditEntry {
+  id: string;
+  section: StoreActivityAuditSection;
+  action: StoreActivityAuditAction;
+  summary: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: 'owner' | 'manager';
+  changes: StoreActivityAuditDiff[];
+  createdAt?: Timestamp | null;
 }
 
 export type WorkspaceTab = 'register' | 'inventory' | 'orders' | 'customers' | 'analytics';

@@ -1,9 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Camera, Plus, Trash2, X } from 'lucide-react';
-import { ModifierGroup, Product, SCHEMA_LIMITS } from '../types/pos';
+import {
+  ModifierGroup,
+  Product,
+  SCHEMA_LIMITS,
+  StockAdjustmentReason,
+  Supplier,
+} from '../types/pos';
 import { STUDIO_IMAGE_PRESETS } from '../lib/starterCatalog';
-import { parseCurrencyInputToCents } from '../lib/format';
-import { saveProduct } from '../services/posService';
+import { formatCents, parseCurrencyInputToCents } from '../lib/format';
+import { computeProductMargin } from '../lib/poCostAnalytics';
+import {
+  defaultReasonForAdjustment,
+  STOCK_ADJUSTMENT_REASON_OPTIONS,
+} from '../lib/stockAdjustment';
+import {
+  findBarcodeConflict,
+  normalizeBarcode,
+  sanitizeVendorBarcodes,
+} from '../lib/barcodeMatching';
+import { fetchSuppliers, saveProduct } from '../services/posService';
 import { CameraScannerModal } from './CameraScannerModal';
 
 interface ProductEditorModalProps {
@@ -11,8 +27,13 @@ interface ProductEditorModalProps {
   currencySymbol: string;
   defaultLowStock: number;
   product: Product | null;
+  existingProducts?: Product[];
+  suppliers?: Supplier[];
   initialBarcode?: string;
+  staffUid?: string;
+  staffName?: string;
   onSaved?: (product: Product) => void;
+  onSaveAndPrint?: (product: Product) => void;
   onClose: () => void;
 }
 
@@ -21,20 +42,42 @@ export function ProductEditorModal({
   currencySymbol,
   defaultLowStock,
   product,
+  existingProducts = [],
+  suppliers,
   initialBarcode = '',
+  staffUid = 'manager',
+  staffName = 'Manager',
   onSaved,
+  onSaveAndPrint,
   onClose,
 }: ProductEditorModalProps) {
+  const [loadedSuppliers, setLoadedSuppliers] = useState<Supplier[]>([]);
+  const effectiveSuppliers = suppliers ?? loadedSuppliers;
+  const activeSuppliers = useMemo(
+    () => effectiveSuppliers.filter((s) => s.active),
+    [effectiveSuppliers],
+  );
+
   const [sku, setSku] = useState(
     product?.sku || (initialBarcode ? `SKU-${initialBarcode.slice(-6).toUpperCase()}` : ''),
   );
   const [barcode, setBarcode] = useState(product?.barcode || initialBarcode);
-  const [showBarcodeCamera, setShowBarcodeCamera] = useState(false);
+  const [vendorBarcodes, setVendorBarcodes] = useState<string[]>(() =>
+    sanitizeVendorBarcodes(product?.vendorBarcodes, product?.barcode || initialBarcode),
+  );
+  const [vendorBarcodeInput, setVendorBarcodeInput] = useState('');
+  const [cameraTarget, setCameraTarget] = useState<'primary' | 'vendor' | null>(null);
   const [name, setName] = useState(product?.name || '');
   const [category, setCategory] = useState(product?.category || 'Apparel');
   const [priceInput, setPriceInput] = useState(
     product ? (product.priceCents / 100).toFixed(2) : '',
   );
+  const [costInput, setCostInput] = useState(
+    product && typeof product.costCents === 'number' && Number.isFinite(product.costCents)
+      ? (product.costCents / 100).toFixed(2)
+      : '',
+  );
+  const [defaultSupplierId, setDefaultSupplierId] = useState(product?.defaultSupplierId || '');
   const [stockQty, setStockQty] = useState(String(product?.stockQty ?? 10));
   const [lowStockThreshold, setLowStockThreshold] = useState(
     String(product?.lowStockThreshold ?? defaultLowStock),
@@ -45,8 +88,46 @@ export function ProductEditorModal({
   const [modifierGroups, setModifierGroups] = useState<ModifierGroup[]>(
     product?.modifierGroups || [],
   );
+  const [adjustmentReason, setAdjustmentReason] = useState<StockAdjustmentReason>('correction');
+  const [reasonOverridden, setReasonOverridden] = useState(false);
+  const [adjustmentNote, setAdjustmentNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (suppliers !== undefined || typeof fetchSuppliers !== 'function') return;
+    let cancelled = false;
+    void fetchSuppliers(storeId)
+      .then((res) => {
+        if (!cancelled) setLoadedSuppliers(res.suppliers);
+      })
+      .catch(() => {
+        if (!cancelled) setLoadedSuppliers([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [storeId, suppliers]);
+
+  const parsedPriceCents = parseCurrencyInputToCents(priceInput);
+  const parsedCostCents =
+    costInput.trim() === '' ? undefined : parseCurrencyInputToCents(costInput);
+  const marginPreview = useMemo(
+    () => computeProductMargin(parsedPriceCents, parsedCostCents),
+    [parsedPriceCents, parsedCostCents],
+  );
+
+  const selectedSupplier = useMemo(
+    () =>
+      defaultSupplierId
+        ? effectiveSuppliers.find((s) => s.id === defaultSupplierId) ?? null
+        : null,
+    [effectiveSuppliers, defaultSupplierId],
+  );
+
+  const parsedStockQty = Math.min(1000000, Math.max(0, Number.parseInt(stockQty, 10) || 0));
+  const stockDelta = product && trackInventory ? parsedStockQty - product.stockQty : 0;
+  const hasStockChange = Boolean(product && trackInventory && stockDelta !== 0);
 
   const addModifierGroup = () => {
     if (modifierGroups.length >= SCHEMA_LIMITS.MODIFIER_GROUPS_MAX) return;
@@ -77,8 +158,36 @@ export function ProductEditorModal({
     );
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const addVendorBarcode = (rawCode: string) => {
+    const clean = normalizeBarcode(rawCode);
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    if (normalizeBarcode(barcode).toLowerCase() === lower) {
+      setError(`"${clean}" is already the primary barcode.`);
+      return;
+    }
+    if (vendorBarcodes.some((code) => code.toLowerCase() === lower)) {
+      setVendorBarcodeInput('');
+      setError(null);
+      return;
+    }
+    if (vendorBarcodes.length >= SCHEMA_LIMITS.VENDOR_BARCODES_MAX) {
+      setError(`Maximum of ${SCHEMA_LIMITS.VENDOR_BARCODES_MAX} vendor barcodes per product.`);
+      return;
+    }
+    if (existingProducts.length > 0) {
+      const conflict = findBarcodeConflict(existingProducts, clean, product?.id);
+      if (conflict) {
+        setError(`Barcode "${clean}" is already assigned to "${conflict.name}" (${conflict.sku}).`);
+        return;
+      }
+    }
+    setError(null);
+    setVendorBarcodes((prev) => [...prev, clean]);
+    setVendorBarcodeInput('');
+  };
+
+  const saveCurrentProduct = async (printAfterSave: boolean) => {
     if (!name.trim() || !sku.trim()) {
       setError('SKU and product name are required.');
       return;
@@ -86,26 +195,57 @@ export function ProductEditorModal({
     setSaving(true);
     setError(null);
     try {
-      const saved = await saveProduct(storeId, product?.id || null, {
-        sku,
-        barcode,
-        name,
-        category,
-        priceCents: parseCurrencyInputToCents(priceInput),
-        stockQty: Math.max(0, Number.parseInt(stockQty, 10) || 0),
-        lowStockThreshold: Math.max(0, Number.parseInt(lowStockThreshold, 10) || 0),
-        trackInventory,
-        imageUrl,
-        modifierGroups,
-        active,
-      });
+      const resolvedSupplierName = defaultSupplierId
+        ? selectedSupplier?.name || product?.defaultSupplierName || ''
+        : '';
+
+      const saved = await saveProduct(
+        storeId,
+        product?.id || null,
+        {
+          sku,
+          barcode,
+          vendorBarcodes: sanitizeVendorBarcodes(vendorBarcodes, barcode),
+          name,
+          category,
+          priceCents: parsedPriceCents,
+          costCents: parsedCostCents,
+          defaultSupplierId: defaultSupplierId || null,
+          defaultSupplierName: resolvedSupplierName,
+          stockQty: parsedStockQty,
+          lowStockThreshold: Math.max(0, Number.parseInt(lowStockThreshold, 10) || 0),
+          trackInventory,
+          imageUrl,
+          modifierGroups,
+          active,
+        },
+        hasStockChange && product
+          ? {
+              previousQty: product.stockQty,
+              reasonCode: adjustmentReason,
+              note: adjustmentNote,
+              staffUid,
+              staffName,
+              source: 'editor',
+            }
+          : undefined,
+      );
       onSaved?.(saved);
-      onClose();
+      if (printAfterSave && onSaveAndPrint) {
+        onSaveAndPrint(saved);
+      } else {
+        onClose();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save product.');
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveCurrentProduct(false);
   };
 
   return (
@@ -168,7 +308,7 @@ export function ProductEditorModal({
                 />
                 <button
                   type="button"
-                  onClick={() => setShowBarcodeCamera(true)}
+                  onClick={() => setCameraTarget('primary')}
                   className="px-3 py-2 rounded-lg glass-surface border hover:border-amber-500/60 text-xs font-medium text-[#CBD5E1] hover:text-amber-400 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   title="Scan barcode with camera"
                 >
@@ -176,6 +316,76 @@ export function ProductEditorModal({
                   Scan
                 </button>
               </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="vendor-barcode-input"
+                  className="block text-xs font-medium text-[#94A3B8]"
+                >
+                  Vendor Barcodes (Optional Aliases)
+                </label>
+                <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                  {vendorBarcodes.length}/{SCHEMA_LIMITS.VENDOR_BARCODES_MAX}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="vendor-barcode-input"
+                  type="text"
+                  value={vendorBarcodeInput}
+                  onChange={(e) => setVendorBarcodeInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addVendorBarcode(vendorBarcodeInput);
+                    }
+                  }}
+                  maxLength={SCHEMA_LIMITS.PRODUCT_BARCODE_MAX}
+                  placeholder="Add alternate supplier UPC / EAN / QR..."
+                  className="flex-1 min-w-0 px-3.5 py-2 rounded-lg glass-inset border text-sm font-mono text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => addVendorBarcode(vendorBarcodeInput)}
+                  disabled={!vendorBarcodeInput.trim()}
+                  className="px-3 py-2 rounded-lg glass-surface border hover:border-amber-500/60 disabled:opacity-40 text-xs font-medium text-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Add
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCameraTarget('vendor')}
+                  className="px-3 py-2 rounded-lg glass-surface border hover:border-amber-500/60 text-xs font-medium text-[#CBD5E1] hover:text-amber-400 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  title="Scan vendor barcode with camera"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  Scan
+                </button>
+              </div>
+              {vendorBarcodes.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {vendorBarcodes.map((code) => (
+                    <span
+                      key={code}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md glass-surface border text-xs font-mono text-[#CBD5E1]"
+                    >
+                      <span>{code}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVendorBarcodes((prev) => prev.filter((item) => item !== code))
+                        }
+                        aria-label={`Remove vendor barcode ${code}`}
+                        className="text-[#64748B] hover:text-red-400 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div>
@@ -205,10 +415,14 @@ export function ProductEditorModal({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
+              <label
+                htmlFor="product-unit-price-input"
+                className="block text-xs font-medium text-[#94A3B8] mb-1.5"
+              >
                 Unit Price ({currencySymbol})
               </label>
               <input
+                id="product-unit-price-input"
                 type="number"
                 step="0.01"
                 min="0"
@@ -220,6 +434,70 @@ export function ProductEditorModal({
               />
             </div>
 
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label
+                  htmlFor="product-unit-cost-input"
+                  className="block text-xs font-medium text-[#94A3B8]"
+                >
+                  Unit Cost ({currencySymbol}, Optional)
+                </label>
+                {marginPreview.hasCost && (
+                  <span
+                    data-testid="product-margin-preview"
+                    className={`text-[11px] font-mono tabular-nums font-medium ${
+                      (marginPreview.marginCents ?? 0) >= 0 ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    Margin{' '}
+                    {formatCents(marginPreview.marginCents ?? 0, currencySymbol)}
+                    {marginPreview.marginPercent !== null
+                      ? ` · ${marginPreview.marginPercent.toFixed(1)}%`
+                      : ''}
+                  </span>
+                )}
+              </div>
+              <input
+                id="product-unit-cost-input"
+                type="number"
+                step="0.01"
+                min="0"
+                value={costInput}
+                onChange={(e) => setCostInput(e.target.value)}
+                placeholder="Wholesale cost"
+                className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm font-mono tabular-nums text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="product-default-supplier-select"
+                className="block text-xs font-medium text-[#94A3B8] mb-1.5"
+              >
+                Default Supplier (Optional)
+              </label>
+              <select
+                id="product-default-supplier-select"
+                value={defaultSupplierId}
+                onChange={(e) => setDefaultSupplierId(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              >
+                <option value="">None / Unassigned</option>
+                {activeSuppliers.map((sup) => (
+                  <option key={sup.id} value={sup.id}>
+                    {sup.name}
+                  </option>
+                ))}
+                {defaultSupplierId &&
+                  !activeSuppliers.some((sup) => sup.id === defaultSupplierId) && (
+                    <option value={defaultSupplierId}>
+                      {selectedSupplier?.name || product?.defaultSupplierName || 'Assigned Supplier'}
+                      {selectedSupplier && !selectedSupplier.active ? ' (Archived)' : ''}
+                    </option>
+                  )}
+              </select>
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">Stock Qty</label>
@@ -227,8 +505,19 @@ export function ProductEditorModal({
                   type="number"
                   min="0"
                   value={stockQty}
-                  onChange={(e) => setStockQty(e.target.value)}
+                  onChange={(e) => {
+                    const nextValStr = e.target.value;
+                    setStockQty(nextValStr);
+                    if (product && !reasonOverridden) {
+                      const nextNum = Math.max(0, Number.parseInt(nextValStr, 10) || 0);
+                      const delta = nextNum - product.stockQty;
+                      if (delta !== 0) {
+                        setAdjustmentReason(defaultReasonForAdjustment(delta, 'editor'));
+                      }
+                    }
+                  }}
                   disabled={!trackInventory}
+                  aria-label="Stock Qty"
                   className="w-full px-3.5 py-2 rounded-lg glass-inset border text-sm font-mono tabular-nums text-[#F1F5F9] disabled:opacity-40 focus:outline-none focus:border-amber-500"
                 />
               </div>
@@ -244,6 +533,67 @@ export function ProductEditorModal({
                 />
               </div>
             </div>
+
+            {hasStockChange && product && (
+              <div className="sm:col-span-2 p-3.5 rounded-lg glass-inset border space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-[#CBD5E1]">
+                    Stock Adjustment Log ({product.stockQty} → {parsedStockQty})
+                  </span>
+                  <span
+                    className={`font-mono tabular-nums font-semibold ${
+                      stockDelta > 0 ? 'text-sage-400' : 'text-red-400'
+                    }`}
+                  >
+                    {stockDelta > 0 ? `+${stockDelta}` : stockDelta}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="editor-adjustment-reason"
+                      className="block text-[11px] text-[#94A3B8] mb-1"
+                    >
+                      Reason Code
+                    </label>
+                    <select
+                      id="editor-adjustment-reason"
+                      value={adjustmentReason}
+                      onChange={(e) => {
+                        setAdjustmentReason(e.target.value as StockAdjustmentReason);
+                        setReasonOverridden(true);
+                      }}
+                      aria-label="Stock adjustment reason"
+                      className="w-full px-3 py-1.5 rounded-lg glass-surface border text-xs text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                    >
+                      {STOCK_ADJUSTMENT_REASON_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="editor-adjustment-note"
+                      className="block text-[11px] text-[#94A3B8] mb-1"
+                    >
+                      Note (Optional)
+                    </label>
+                    <input
+                      id="editor-adjustment-note"
+                      type="text"
+                      value={adjustmentNote}
+                      onChange={(e) => setAdjustmentNote(e.target.value)}
+                      maxLength={SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX}
+                      placeholder="e.g. Damaged box on shelf"
+                      aria-label="Stock adjustment note"
+                      className="w-full px-3 py-1.5 rounded-lg glass-surface border text-xs text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-[#94A3B8] mb-1.5">
@@ -435,7 +785,7 @@ export function ProductEditorModal({
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-white/10 glass-inset flex justify-end gap-3">
+        <div className="px-6 py-4 border-t border-white/10 glass-inset flex flex-wrap justify-end gap-3">
           <button
             type="button"
             onClick={onClose}
@@ -443,6 +793,16 @@ export function ProductEditorModal({
           >
             Cancel
           </button>
+          {onSaveAndPrint && (
+            <button
+              type="button"
+              onClick={() => void saveCurrentProduct(true)}
+              disabled={saving}
+              className="px-4 py-2 rounded-lg glass-surface border hover:border-amber-500/60 text-xs font-medium text-amber-300 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {saving ? 'Saving...' : 'Save & Print Label'}
+            </button>
+          )}
           <button
             type="submit"
             disabled={saving}
@@ -453,15 +813,19 @@ export function ProductEditorModal({
         </div>
       </form>
 
-      {showBarcodeCamera && (
+      {cameraTarget && (
         <CameraScannerModal
-          title="Scan Product Barcode"
+          title={cameraTarget === 'vendor' ? 'Scan Vendor Barcode' : 'Scan Product Barcode'}
           allowContinuous={false}
           onScan={(code) => {
-            setBarcode(code);
-            setShowBarcodeCamera(false);
+            if (cameraTarget === 'vendor') {
+              addVendorBarcode(code);
+            } else {
+              setBarcode(code);
+            }
+            setCameraTarget(null);
           }}
-          onClose={() => setShowBarcodeCamera(false)}
+          onClose={() => setCameraTarget(null)}
         />
       )}
     </div>

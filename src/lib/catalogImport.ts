@@ -699,3 +699,139 @@ export function exportImportErrorReportCsv(failedRows: FailedCatalogImportRow[])
   const ws = XLSX.utils.aoa_to_sheet([header, ...body]);
   return XLSX.utils.sheet_to_csv(ws);
 }
+
+export type BulkImportStepId = 'upload' | 'map' | 'preview' | 'confirm' | 'execute';
+export type BulkImportStepStatus = 'completed' | 'active' | 'error' | 'upcoming';
+
+export interface BulkImportStepItem {
+  id: BulkImportStepId;
+  stepNumber: number;
+  label: string;
+  detail: string;
+  status: BulkImportStepStatus;
+}
+
+export interface DeriveBulkImportStepsInput {
+  parsing: boolean;
+  parseError: string | null;
+  hasWorkbook: boolean;
+  requiredFieldsMapped: boolean;
+  hasActionableRows: boolean;
+  blockingErrorCount: number;
+  confirmDialogOpen: boolean;
+  importing: boolean;
+  uploadFailuresCount: number;
+  submitError: string | null;
+  progress: { done: number; total: number } | null;
+}
+
+export function deriveBulkImportSteps(input: DeriveBulkImportStepsInput): BulkImportStepItem[] {
+  const {
+    parsing,
+    parseError,
+    hasWorkbook,
+    requiredFieldsMapped,
+    hasActionableRows,
+    blockingErrorCount,
+    confirmDialogOpen,
+    importing,
+    uploadFailuresCount,
+    submitError,
+    progress,
+  } = input;
+
+  const hasExecuteError = !importing && (uploadFailuresCount > 0 || Boolean(submitError));
+
+  let uploadStatus: BulkImportStepStatus = 'upcoming';
+  let uploadDetail = 'CSV or Excel file';
+  if (parsing) {
+    uploadStatus = 'active';
+    uploadDetail = 'Parsing file...';
+  } else if (parseError && !hasWorkbook) {
+    uploadStatus = 'error';
+    uploadDetail = 'Invalid file or sheet';
+  } else if (hasWorkbook) {
+    uploadStatus = 'completed';
+    uploadDetail = 'Spreadsheet loaded';
+  } else {
+    uploadStatus = 'active';
+  }
+
+  let mapStatus: BulkImportStepStatus = 'upcoming';
+  let mapDetail = 'Match SKU & title';
+  if (hasWorkbook && !parsing) {
+    if (!requiredFieldsMapped) {
+      mapStatus = 'active';
+      mapDetail = 'Map required fields';
+    } else {
+      mapStatus = 'completed';
+      mapDetail = 'Required fields mapped';
+    }
+  }
+
+  let previewStatus: BulkImportStepStatus = 'upcoming';
+  let previewDetail = 'Create vs Update diff';
+  if (hasWorkbook && !parsing && requiredFieldsMapped) {
+    if (confirmDialogOpen || importing || hasExecuteError) {
+      previewStatus = 'completed';
+      previewDetail = 'Preview reviewed';
+    } else {
+      previewStatus = 'active';
+      if (blockingErrorCount > 0) {
+        previewDetail = `${blockingErrorCount} error${blockingErrorCount === 1 ? '' : 's'} to resolve`;
+      } else if (!hasActionableRows) {
+        previewDetail = 'No actionable rows';
+      } else {
+        previewDetail = 'Ready to confirm';
+      }
+    }
+  }
+
+  let confirmStatus: BulkImportStepStatus = 'upcoming';
+  let confirmDetail = 'Verify operation mix';
+  if (hasWorkbook && !parsing && requiredFieldsMapped) {
+    if (importing || hasExecuteError) {
+      confirmStatus = 'completed';
+      confirmDetail = 'Import approved';
+    } else if (confirmDialogOpen) {
+      confirmStatus = 'active';
+      confirmDetail = 'Awaiting approval';
+    }
+  }
+
+  let executeStatus: BulkImportStepStatus = 'upcoming';
+  let executeDetail = 'Save to store';
+  if (importing) {
+    executeStatus = 'active';
+    executeDetail = progress
+      ? `${progress.done} / ${progress.total} saved`
+      : 'Uploading batches...';
+  } else if (hasExecuteError) {
+    executeStatus = 'error';
+    executeDetail =
+      uploadFailuresCount > 0
+        ? `${uploadFailuresCount} row${uploadFailuresCount === 1 ? '' : 's'} failed`
+        : 'Upload failed';
+  }
+
+  return [
+    { id: 'upload', stepNumber: 1, label: 'Upload File', detail: uploadDetail, status: uploadStatus },
+    { id: 'map', stepNumber: 2, label: 'Map Columns', detail: mapDetail, status: mapStatus },
+    {
+      id: 'preview',
+      stepNumber: 3,
+      label: 'Review Preview',
+      detail: previewDetail,
+      status: previewStatus,
+    },
+    { id: 'confirm', stepNumber: 4, label: 'Confirm', detail: confirmDetail, status: confirmStatus },
+    {
+      id: 'execute',
+      stepNumber: 5,
+      label: 'Upload to Store',
+      detail: executeDetail,
+      status: executeStatus,
+    },
+  ];
+}
+

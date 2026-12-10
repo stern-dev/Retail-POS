@@ -19,23 +19,28 @@ import {
   updateCustomerProfile,
 } from '../services/posService';
 import { ReceiptModal } from './ReceiptModal';
+import { CustomerLoyaltyPanel } from './CustomerLoyaltyPanel';
 
 interface CustomersViewProps {
   store: Store;
   customers: Customer[];
+  orders?: Order[];
   canManageCustomers: boolean;
   isOnline: boolean;
 }
 
 type SortKey = 'recent' | 'spend' | 'points' | 'name';
+type CustomersSubTab = 'directory' | 'loyalty';
 
 export function CustomersView({
   store,
   customers,
+  orders = [],
   canManageCustomers,
   isOnline,
 }: CustomersViewProps) {
   const loyaltyConfig = useMemo(() => resolveLoyaltyConfig(store), [store]);
+  const [subTab, setSubTab] = useState<CustomersSubTab>('directory');
 
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('recent');
@@ -207,13 +212,50 @@ export function CustomersView({
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-[#F1F5F9]">Customers &amp; Loyalty</h1>
-          <p className="text-xs text-[#94A3B8] mt-0.5">
-            {loyaltyConfig.enabled
-              ? `Active reward rule: ${loyaltyConfig.pointsPerUnit} pt per ${store.currencySymbol}1 · ${loyaltyConfig.redeemPointsBlock} pts = ${formatCents(loyaltyConfig.redeemValueCents, store.currencySymbol)} off`
-              : 'Loyalty accrual is currently paused in Store Settings.'}
-          </p>
+        <div className="space-y-2">
+          <div>
+            <h1 className="text-xl font-semibold text-[#F1F5F9]">Customers &amp; Loyalty</h1>
+            <p className="text-xs text-[#94A3B8] mt-0.5">
+              {loyaltyConfig.enabled
+                ? `Active reward rule: ${loyaltyConfig.pointsPerUnit} pt per ${store.currencySymbol}1 · ${loyaltyConfig.redeemPointsBlock} pts = ${formatCents(loyaltyConfig.redeemValueCents, store.currencySymbol)} off`
+                : 'Loyalty accrual is currently paused in Store Settings.'}
+            </p>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="Customer sections"
+            className="inline-flex items-center gap-1 p-1 rounded-lg glass-panel border"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'directory'}
+              onClick={() => setSubTab('directory')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'directory'
+                  ? 'bg-[#242936] text-sage-300'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Directory
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'loyalty'}
+              onClick={() => setSubTab('loyalty')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                subTab === 'loyalty'
+                  ? 'bg-[#242936] text-amber-300'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5" />
+              Loyalty
+            </button>
+          </div>
         </div>
 
         <button
@@ -230,33 +272,43 @@ export function CustomersView({
         </button>
       </div>
 
-      {/* 4 KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-xl glass-panel border">
-          <p className="text-xs text-[#94A3B8]">Customer Profiles</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
-            {kpis.totalCustomers}
-          </p>
-        </div>
-        <div className="p-4 rounded-xl glass-panel border">
-          <p className="text-xs text-[#94A3B8]">Outstanding Points</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-sage-400 mt-1">
-            {kpis.totalPoints.toLocaleString()}
-          </p>
-        </div>
-        <div className="p-4 rounded-xl glass-panel border">
-          <p className="text-xs text-[#94A3B8]">Tracked Spend</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-amber-400 mt-1">
-            {formatCents(kpis.totalSpendCents, store.currencySymbol)}
-          </p>
-        </div>
-        <div className="p-4 rounded-xl glass-panel border">
-          <p className="text-xs text-[#94A3B8]">Repeat Customers</p>
-          <p className="text-2xl font-mono font-semibold tabular-nums text-terracotta-300 mt-1">
-            {kpis.repeatCount}
-          </p>
-        </div>
-      </div>
+      {subTab === 'loyalty' ? (
+        <CustomerLoyaltyPanel
+          store={store}
+          customers={customers}
+          orders={orders}
+          isOnline={isOnline}
+          onSelectCustomer={(customerId) => setSelectedCustomerId(customerId)}
+        />
+      ) : (
+        <>
+          {/* 4 KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-4 rounded-xl glass-panel border">
+              <p className="text-xs text-[#94A3B8]">Customer Profiles</p>
+              <p className="text-2xl font-mono font-semibold tabular-nums text-[#F1F5F9] mt-1">
+                {kpis.totalCustomers}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl glass-panel border">
+              <p className="text-xs text-[#94A3B8]">Outstanding Points</p>
+              <p className="text-2xl font-mono font-semibold tabular-nums text-sage-400 mt-1">
+                {kpis.totalPoints.toLocaleString()}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl glass-panel border">
+              <p className="text-xs text-[#94A3B8]">Tracked Spend</p>
+              <p className="text-2xl font-mono font-semibold tabular-nums text-amber-400 mt-1">
+                {formatCents(kpis.totalSpendCents, store.currencySymbol)}
+              </p>
+            </div>
+            <div className="p-4 rounded-xl glass-panel border">
+              <p className="text-xs text-[#94A3B8]">Repeat Customers</p>
+              <p className="text-2xl font-mono font-semibold tabular-nums text-terracotta-300 mt-1">
+                {kpis.repeatCount}
+              </p>
+            </div>
+          </div>
 
       {/* Search + Sort Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -360,6 +412,8 @@ export function CustomersView({
           </table>
         </div>
       </div>
+        </>
+      )}
 
       {/* Add Customer Modal */}
       {showCreateModal && (

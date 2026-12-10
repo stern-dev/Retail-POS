@@ -6,6 +6,9 @@ import {
   Download,
   FileSpreadsheet,
   Loader2,
+  MinusCircle,
+  PlusCircle,
+  RefreshCw,
   Upload,
   X,
 } from 'lucide-react';
@@ -17,6 +20,7 @@ import {
   CatalogImportField,
   ColumnMapping,
   computeImportRowDiffs,
+  deriveBulkImportSteps,
   detectPriceInputMode,
   DuplicateSkuPolicy,
   exportCatalogToCsvString,
@@ -24,11 +28,13 @@ import {
   exportImportErrorReportCsv,
   FailedCatalogImportRow,
   IMPORT_FIELD_META,
+  ImportPreviewRow,
   parseCatalogWorkbook,
   ParsedWorkbook,
   PriceInputMode,
 } from '../lib/catalogImport';
 import { BulkCatalogImportResult, importCatalogBatch } from '../services/posService';
+import { BulkImportStepper } from './BulkImportStepper';
 
 interface BulkImportModalProps {
   storeId: string;
@@ -41,6 +47,75 @@ interface BulkImportModalProps {
 }
 
 type PreviewFilter = 'all' | 'create' | 'update' | 'skip' | 'error';
+
+const OPERATION_BADGE_CONFIG: Record<
+  ImportPreviewRow['action'],
+  {
+    label: string;
+    sublabel?: string;
+    badgeClass: string;
+    iconClass: string;
+    sublabelClass?: string;
+  }
+> = {
+  create: {
+    label: 'Create',
+    sublabel: 'New SKU',
+    badgeClass: 'bg-sage-500/15 border-sage-400/45 text-sage-300',
+    iconClass: 'text-sage-400',
+    sublabelClass: 'text-sage-300/80',
+  },
+  update: {
+    label: 'Update',
+    sublabel: 'Existing SKU',
+    badgeClass: 'bg-amber-500/15 border-amber-400/45 text-amber-300',
+    iconClass: 'text-amber-400',
+    sublabelClass: 'text-amber-300/80',
+  },
+  skip: {
+    label: 'Skip',
+    badgeClass: 'bg-white/[0.05] border-[#242936] text-[#CBD5E1]',
+    iconClass: 'text-[#94A3B8]',
+  },
+  error: {
+    label: 'Error',
+    badgeClass: 'bg-red-500/15 border-red-400/45 text-red-300',
+    iconClass: 'text-red-400',
+  },
+};
+
+function ImportOperationBadge({
+  action,
+  showSublabel = false,
+}: {
+  action: ImportPreviewRow['action'];
+  showSublabel?: boolean;
+}) {
+  const cfg = OPERATION_BADGE_CONFIG[action];
+  const Icon =
+    action === 'create'
+      ? PlusCircle
+      : action === 'update'
+        ? RefreshCw
+        : action === 'skip'
+          ? MinusCircle
+          : AlertTriangle;
+
+  return (
+    <div className="inline-flex flex-col items-start">
+      <span
+        data-operation-badge={action}
+        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap ${cfg.badgeClass}`}
+      >
+        <Icon className={`w-3 h-3 shrink-0 ${cfg.iconClass}`} aria-hidden="true" />
+        <span>{cfg.label}</span>
+      </span>
+      {showSublabel && cfg.sublabel && (
+        <div className={`text-[10px] mt-0.5 pl-0.5 ${cfg.sublabelClass}`}>{cfg.sublabel}</div>
+      )}
+    </div>
+  );
+}
 
 function triggerFileDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -239,6 +314,43 @@ export function BulkImportModal({
   }, [uploadFailures]);
 
   const actionableCount = preview ? preview.createCount + preview.updateCount : 0;
+  const requiredFieldsMapped = useMemo(
+    () => IMPORT_FIELD_META.filter((field) => field.required).every((field) => mapping[field.key] !== null),
+    [mapping],
+  );
+  const hasValidTable = Boolean(workbook && activeTable && activeTable.headers.length > 0);
+  const blockingErrorCount = preview ? (skipInvalidRows ? 0 : preview.errorCount) : 0;
+
+  const steps = useMemo(
+    () =>
+      deriveBulkImportSteps({
+        parsing,
+        parseError,
+        hasWorkbook: hasValidTable,
+        requiredFieldsMapped,
+        hasActionableRows: actionableCount > 0,
+        blockingErrorCount,
+        confirmDialogOpen,
+        importing,
+        uploadFailuresCount: uploadFailures.length,
+        submitError,
+        progress,
+      }),
+    [
+      parsing,
+      parseError,
+      hasValidTable,
+      requiredFieldsMapped,
+      actionableCount,
+      blockingErrorCount,
+      confirmDialogOpen,
+      importing,
+      uploadFailures.length,
+      submitError,
+      progress,
+    ],
+  );
+
   const canCommit =
     Boolean(preview) &&
     isOnline &&
@@ -420,6 +532,8 @@ export function BulkImportModal({
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        <BulkImportStepper steps={steps} isBusy={parsing || importing} />
 
         <div className="p-6 space-y-5 overflow-y-auto flex-1">
           {toast && (
@@ -701,10 +815,16 @@ export function BulkImportModal({
 
               {/* Interactive Column Mapper */}
               <div className="border-t border-white/10 pt-4 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-xs font-semibold text-[#F1F5F9]">Column Mapping</h3>
-                  <span className="text-[11px] text-[#94A3B8]">
-                    Match spreadsheet headers to catalog fields
+                  <span
+                    className={`text-[11px] ${
+                      requiredFieldsMapped ? 'text-[#94A3B8]' : 'text-amber-300 font-medium'
+                    }`}
+                  >
+                    {requiredFieldsMapped
+                      ? 'Match spreadsheet headers to catalog fields'
+                      : 'Map required fields marked * to validate preview'}
                   </span>
                 </div>
 
@@ -882,26 +1002,7 @@ export function BulkImportModal({
                                     {row.rowNumber}
                                   </td>
                                   <td className="py-2.5 px-3 whitespace-nowrap">
-                                    {row.action === 'create' && (
-                                      <div>
-                                        <span className="text-sage-400 font-semibold">Create</span>
-                                        <div className="text-[10px] text-sage-300/75">New SKU</div>
-                                      </div>
-                                    )}
-                                    {row.action === 'update' && (
-                                      <div>
-                                        <span className="text-amber-400 font-semibold">Update</span>
-                                        <div className="text-[10px] text-amber-300/75">
-                                          Existing SKU
-                                        </div>
-                                      </div>
-                                    )}
-                                    {row.action === 'skip' && (
-                                      <span className="text-[#94A3B8] font-medium">Skip</span>
-                                    )}
-                                    {row.action === 'error' && (
-                                      <span className="text-red-400 font-semibold">Error</span>
-                                    )}
+                                    <ImportOperationBadge action={row.action} showSublabel />
                                   </td>
                                   <td className="py-2.5 px-3 font-mono text-[#CBD5E1] whitespace-nowrap">
                                     {row.data.sku || '—'}
@@ -1067,6 +1168,9 @@ export function BulkImportModal({
           >
             <div className="w-full max-w-lg glass-modal border border-white/15 rounded-xl p-6 space-y-5 shadow-2xl">
               <div className="space-y-1">
+                <p className="text-[11px] font-mono text-amber-300">
+                  Step 4 of 5 · Confirm &amp; Import
+                </p>
                 <h3 id="confirm-bulk-import-title" className="text-base font-semibold text-[#F1F5F9]">
                   Confirm Catalog Import
                 </h3>
@@ -1076,21 +1180,30 @@ export function BulkImportModal({
               </div>
 
               <div className="grid grid-cols-3 gap-3">
-                <div className="p-3 rounded-lg glass-inset border border-sage-500/30">
+                <div className="p-3 rounded-lg glass-inset border border-sage-500/30 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <ImportOperationBadge action="create" />
+                  </div>
                   <p className="text-[11px] text-[#94A3B8]">Create New</p>
-                  <p className="text-lg font-mono font-semibold tabular-nums text-sage-400 mt-0.5">
+                  <p className="text-lg font-mono font-semibold tabular-nums text-sage-400">
                     {preview.createCount}
                   </p>
                 </div>
-                <div className="p-3 rounded-lg glass-inset border border-amber-500/30">
+                <div className="p-3 rounded-lg glass-inset border border-amber-500/30 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <ImportOperationBadge action="update" />
+                  </div>
                   <p className="text-[11px] text-[#94A3B8]">Update Existing</p>
-                  <p className="text-lg font-mono font-semibold tabular-nums text-amber-400 mt-0.5">
+                  <p className="text-lg font-mono font-semibold tabular-nums text-amber-400">
                     {preview.updateCount}
                   </p>
                 </div>
-                <div className="p-3 rounded-lg glass-inset border border-white/10">
+                <div className="p-3 rounded-lg glass-inset border border-white/10 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <ImportOperationBadge action="skip" />
+                  </div>
                   <p className="text-[11px] text-[#94A3B8]">Skipped</p>
-                  <p className="text-lg font-mono font-semibold tabular-nums text-[#CBD5E1] mt-0.5">
+                  <p className="text-lg font-mono font-semibold tabular-nums text-[#CBD5E1]">
                     {preview.skipCount + (skipInvalidRows ? preview.errorCount : 0)}
                   </p>
                 </div>
@@ -1105,21 +1218,24 @@ export function BulkImportModal({
                       will have catalog fields overwritten with values from this file.
                     </span>
                   </div>
-                  <div className="space-y-1 text-[11px] font-mono tabular-nums text-[#CBD5E1] pl-6">
+                  <div className="space-y-1.5 text-[11px] font-mono tabular-nums text-[#CBD5E1] pl-6">
                     {updatePreviewHighlights.map((item) => (
-                      <div key={item.rowNumber} className="truncate">
-                        <span className="text-amber-300 font-semibold">{item.sku}</span>
-                        {item.diffs.length > 0 ? (
-                          <span className="text-[#94A3B8]">
-                            {' '}
-                            — {item.diffs[0].label}: {item.diffs[0].beforeText}{' '}
-                            <ArrowRight className="w-3 h-3 inline mx-0.5" />{' '}
-                            {item.diffs[0].afterText}
-                            {item.diffs.length > 1 ? ` (+${item.diffs.length - 1} more)` : ''}
-                          </span>
-                        ) : (
-                          <span className="text-[#64748B]"> — unchanged values</span>
-                        )}
+                      <div key={item.rowNumber} className="flex items-center gap-2 min-w-0">
+                        <ImportOperationBadge action="update" />
+                        <div className="truncate">
+                          <span className="text-amber-300 font-semibold">{item.sku}</span>
+                          {item.diffs.length > 0 ? (
+                            <span className="text-[#94A3B8]">
+                              {' '}
+                              — {item.diffs[0].label}: {item.diffs[0].beforeText}{' '}
+                              <ArrowRight className="w-3 h-3 inline mx-0.5" />{' '}
+                              {item.diffs[0].afterText}
+                              {item.diffs.length > 1 ? ` (+${item.diffs.length - 1} more)` : ''}
+                            </span>
+                          ) : (
+                            <span className="text-[#64748B]"> — unchanged values</span>
+                          )}
+                        </div>
                       </div>
                     ))}
                     {preview.updateCount > updatePreviewHighlights.length && (

@@ -29,6 +29,7 @@ export function TopBar({
   const navItems: Array<{ id: WorkspaceTab; label: string }> = isCashier
     ? [
         { id: 'register', label: 'Register' },
+        { id: 'inventory', label: lowStockCount > 0 ? `Inventory (${lowStockCount})` : 'Inventory' },
         { id: 'customers', label: 'Customers' },
         { id: 'orders', label: 'Orders' },
       ]

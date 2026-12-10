@@ -61,6 +61,7 @@ service cloud.firestore {
         'receiptShowLogo', 'receiptShowAddress', 'receiptShowPhone',
         'receiptShowEmail', 'receiptShowWebsite',
         'loyaltyEnabled', 'loyaltyPointsPerUnit', 'loyaltyRedeemPointsBlock', 'loyaltyRedeemValueCents',
+        'staffingDefaultOrdersPerStaff', 'staffingWeekdayOverrides',
         'seededStarterCatalog', 'createdAt', 'updatedAt'
       ])
       && data.ownerId is string && isValidId(data.ownerId)
@@ -86,6 +87,19 @@ service cloud.firestore {
       && (!('loyaltyPointsPerUnit' in data) || (data.loyaltyPointsPerUnit is int && data.loyaltyPointsPerUnit >= 0 && data.loyaltyPointsPerUnit <= 100))
       && (!('loyaltyRedeemPointsBlock' in data) || (data.loyaltyRedeemPointsBlock is int && data.loyaltyRedeemPointsBlock >= 1 && data.loyaltyRedeemPointsBlock <= 100000))
       && (!('loyaltyRedeemValueCents' in data) || (data.loyaltyRedeemValueCents is int && data.loyaltyRedeemValueCents >= 0 && data.loyaltyRedeemValueCents <= 1000000))
+      && (!('staffingDefaultOrdersPerStaff' in data) || (data.staffingDefaultOrdersPerStaff is int && data.staffingDefaultOrdersPerStaff >= 5 && data.staffingDefaultOrdersPerStaff <= 150))
+      && (!('staffingWeekdayOverrides' in data) || (
+        data.staffingWeekdayOverrides is map
+        && data.staffingWeekdayOverrides.size() <= 7
+        && data.staffingWeekdayOverrides.keys().hasOnly(['0', '1', '2', '3', '4', '5', '6'])
+        && (!('0' in data.staffingWeekdayOverrides) || (data.staffingWeekdayOverrides['0'] is int && data.staffingWeekdayOverrides['0'] >= 5 && data.staffingWeekdayOverrides['0'] <= 150))
+        && (!('1' in data.staffingWeekdayOverrides) || (data.staffingWeekdayOverrides['1'] is int && data.staffingWeekdayOverrides['1'] >= 5 && data.staffingWeekdayOverrides['1'] <= 150))
+        && (!('2' in data.staffingWeekdayOverrides) || (data.staffingWeekdayOverrides['2'] is int && data.staffingWeekdayOverrides['2'] >= 5 && data.staffingWeekdayOverrides['2'] <= 150))
+        && (!('3' in data.staffingWeekdayOverrides) || (data.staffingWeekdayOverrides['3'] is int && data.staffingWeekdayOverrides['3'] >= 5 && data.staffingWeekdayOverrides['3'] <= 150))
+        && (!('4' in data.staffingWeekdayOverrides) || (data.staffingWeekdayOverrides['4'] is int && data.staffingWeekdayOverrides['4'] >= 5 && data.staffingWeekdayOverrides['4'] <= 150))
+        && (!('5' in data.staffingWeekdayOverrides) || (data.staffingWeekdayOverrides['5'] is int && data.staffingWeekdayOverrides['5'] >= 5 && data.staffingWeekdayOverrides['5'] <= 150))
+        && (!('6' in data.staffingWeekdayOverrides) || (data.staffingWeekdayOverrides['6'] is int && data.staffingWeekdayOverrides['6'] >= 5 && data.staffingWeekdayOverrides['6'] <= 150))
+      ))
       && data.seededStarterCatalog is bool
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -99,15 +113,31 @@ service cloud.firestore {
         'modifierGroups', 'active', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'sku', 'barcode', 'name', 'category', 'priceCents', 'stockQty',
-        'lowStockThreshold', 'trackInventory', 'imageUrl',
-        'modifierGroups', 'active', 'createdAt', 'updatedAt'
+        'sku', 'barcode', 'vendorBarcodes', 'name', 'category', 'priceCents',
+        'costCents', 'defaultSupplierId', 'defaultSupplierName',
+        'stockQty', 'lowStockThreshold', 'trackInventory', 'imageUrl',
+        'modifierGroups', 'active', 'lastPoReceiptId', 'createdAt', 'updatedAt'
       ])
       && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
       && (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 64))
+      && (!('vendorBarcodes' in data) || (
+        data.vendorBarcodes is list
+        && data.vendorBarcodes.size() <= 20
+        && (
+          data.vendorBarcodes.size() == 0
+          || (
+            data.vendorBarcodes[0] is string
+            && data.vendorBarcodes[0].size() >= 1
+            && data.vendorBarcodes[0].size() <= 64
+          )
+        )
+      ))
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
       && data.category is string && data.category.size() >= 1 && data.category.size() <= 50
       && data.priceCents is int && data.priceCents >= 0 && data.priceCents <= 100000000
+      && (!('costCents' in data) || (data.costCents is int && data.costCents >= 0 && data.costCents <= 100000000))
+      && (!('defaultSupplierId' in data) || data.defaultSupplierId == null || (data.defaultSupplierId is string && isValidId(data.defaultSupplierId)))
+      && (!('defaultSupplierName' in data) || (data.defaultSupplierName is string && data.defaultSupplierName.size() <= 80))
       && data.stockQty is int && data.stockQty >= 0 && data.stockQty <= 1000000
       && data.lowStockThreshold is int && data.lowStockThreshold >= 0 && data.lowStockThreshold <= 100000
       && data.trackInventory is bool
@@ -115,6 +145,89 @@ service cloud.firestore {
       && data.modifierGroups is list && data.modifierGroups.size() <= 8
       && (data.modifierGroups.size() == 0 || data.modifierGroups[0] is map)
       && data.active is bool
+      && (!('lastPoReceiptId' in data) || (data.lastPoReceiptId is string && isValidId(data.lastPoReceiptId)))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: StockAdjustment
+    function isValidStockAdjustment(data) {
+      return data.keys().hasAll([
+        'productId', 'sku', 'productName', 'previousQty', 'newQty', 'deltaQty',
+        'reasonCode', 'note', 'source', 'staffUid', 'staffName', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'productId', 'sku', 'productName', 'previousQty', 'newQty', 'deltaQty',
+        'reasonCode', 'note', 'source', 'purchaseOrderId', 'purchaseOrderNumber',
+        'staffUid', 'staffName', 'createdAt'
+      ])
+      && data.productId is string && isValidId(data.productId)
+      && data.sku is string && data.sku.size() >= 1 && data.sku.size() <= 40
+      && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 100
+      && data.previousQty is int && data.previousQty >= 0 && data.previousQty <= 1000000
+      && data.newQty is int && data.newQty >= 0 && data.newQty <= 1000000
+      && data.deltaQty is int && data.deltaQty != 0 && data.deltaQty >= -1000000 && data.deltaQty <= 1000000
+      && data.deltaQty == (data.newQty - data.previousQty)
+      && data.reasonCode in ['restock', 'damaged', 'expired', 'found', 'shrinkage', 'stocktake', 'correction', 'other']
+      && data.note is string && data.note.size() <= 200
+      && data.source in ['quick_button', 'stocktake', 'editor', 'purchase_order']
+      && (!('purchaseOrderId' in data) || (data.purchaseOrderId is string && isValidId(data.purchaseOrderId)))
+      && (!('purchaseOrderNumber' in data) || (data.purchaseOrderNumber is string && data.purchaseOrderNumber.size() <= 40))
+      && data.staffUid is string && isValidId(data.staffUid)
+      && data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 80
+      && data.createdAt is timestamp;
+    }
+
+    // Validation Blueprint: Supplier
+    function isValidSupplier(data) {
+      return data.keys().hasAll([
+        'name', 'contactName', 'email', 'phone', 'leadTimeDays',
+        'paymentTerms', 'notes', 'active', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'contactName', 'email', 'phone', 'leadTimeDays',
+        'paymentTerms', 'notes', 'active', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+      && data.contactName is string && data.contactName.size() <= 80
+      && data.email is string && data.email.size() <= 120
+      && data.phone is string && data.phone.size() <= 40
+      && data.leadTimeDays is int && data.leadTimeDays >= 0 && data.leadTimeDays <= 365
+      && data.paymentTerms is string && data.paymentTerms.size() <= 60
+      && data.notes is string && data.notes.size() <= 300
+      && data.active is bool
+      && data.createdByUid is string && isValidId(data.createdByUid)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PurchaseOrder
+    function isValidPurchaseOrder(data) {
+      return data.keys().hasAll([
+        'poNumber', 'vendorName', 'status', 'notes',
+        'items', 'receivedEvents', 'createdByUid', 'createdByName',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'poNumber', 'supplierId', 'vendorName', 'status', 'notes',
+        'items', 'receivedEvents', 'createdByUid', 'createdByName',
+        'lastReceivedByUid', 'lastReceivedByName', 'receivedAt',
+        'createdAt', 'updatedAt'
+      ])
+      && data.poNumber is string && data.poNumber.size() >= 1 && data.poNumber.size() <= 40
+      && (!('supplierId' in data) || data.supplierId == null || (data.supplierId is string && isValidId(data.supplierId)))
+      && data.vendorName is string && data.vendorName.size() >= 1 && data.vendorName.size() <= 80
+      && data.status in ['ordered', 'partial', 'received', 'cancelled']
+      && data.notes is string && data.notes.size() <= 300
+      && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+      && data.items[0] is map
+      && data.receivedEvents is list && data.receivedEvents.size() <= 30
+      && (data.receivedEvents.size() == 0 || data.receivedEvents[0] is map)
+      && data.createdByUid is string && isValidId(data.createdByUid)
+      && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80
+      && (!('lastReceivedByUid' in data) || (data.lastReceivedByUid is string && isValidId(data.lastReceivedByUid)))
+      && (!('lastReceivedByName' in data) || (data.lastReceivedByName is string && data.lastReceivedByName.size() <= 80))
+      && (!('receivedAt' in data) || data.receivedAt == null || data.receivedAt is timestamp)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -316,6 +429,35 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: StoreActivityAudit
+    function isValidStoreActivityAudit(data) {
+      return data.keys().hasAll([
+        'section', 'action', 'summary', 'actorUid', 'actorEmail',
+        'actorRole', 'changes', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'section', 'action', 'summary', 'actorUid', 'actorEmail',
+        'actorRole', 'changes', 'createdAt'
+      ])
+      && data.section in ['general', 'loyalty', 'staffing', 'receipt', 'staff']
+      && data.action in [
+        'settings_updated', 'staff_invited', 'staff_role_changed',
+        'staff_invite_resent', 'staff_removed'
+      ]
+      && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 160
+      && data.actorUid is string && isValidId(data.actorUid)
+      && data.actorEmail is string && data.actorEmail.size() >= 1 && data.actorEmail.size() <= 120
+      && data.actorRole in ['owner', 'manager']
+      && data.changes is list && data.changes.size() >= 1 && data.changes.size() <= 30
+      && data.changes[0] is map
+      && data.changes[0].keys().hasAll(['field', 'before', 'after'])
+      && data.changes[0].keys().hasOnly(['field', 'before', 'after'])
+      && data.changes[0].field is string && data.changes[0].field.size() >= 1 && data.changes[0].field.size() <= 80
+      && data.changes[0].before is string && data.changes[0].before.size() <= 220
+      && data.changes[0].after is string && data.changes[0].after.size() <= 220
+      && data.createdAt is timestamp;
+    }
+
     // Staff Invites Collection (Email Invitations & Employee Membership Lookup)
     match /staffInvites/{inviteId} {
       allow get: if isVerifiedUser()
@@ -409,6 +551,7 @@ service cloud.firestore {
             'receiptShowLogo', 'receiptShowAddress', 'receiptShowPhone',
             'receiptShowEmail', 'receiptShowWebsite',
             'loyaltyEnabled', 'loyaltyPointsPerUnit', 'loyaltyRedeemPointsBlock', 'loyaltyRedeemValueCents',
+            'staffingDefaultOrdersPerStaff', 'staffingWeekdayOverrides',
             'seededStarterCatalog', 'updatedAt'
           ])
         );
@@ -477,19 +620,127 @@ service cloud.firestore {
             (
               isStoreManager(storeId)
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'sku', 'barcode', 'name', 'category', 'priceCents', 'stockQty',
-                'lowStockThreshold', 'trackInventory', 'imageUrl',
-                'modifierGroups', 'active', 'updatedAt'
+                'sku', 'barcode', 'vendorBarcodes', 'name', 'category', 'priceCents',
+                'costCents', 'defaultSupplierId', 'defaultSupplierName',
+                'stockQty', 'lowStockThreshold', 'trackInventory', 'imageUrl',
+                'modifierGroups', 'active', 'lastPoReceiptId', 'updatedAt'
               ])
             )
             ||
             (
               isStoreMember(storeId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt'])
-              && incoming().stockQty <= existing().stockQty
+              && (
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'updatedAt'])
+                  && incoming().stockQty <= existing().stockQty
+                )
+                ||
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['stockQty', 'lastPoReceiptId', 'updatedAt'])
+                  && incoming().stockQty > existing().stockQty
+                  && 'lastPoReceiptId' in incoming()
+                  && incoming().lastPoReceiptId is string
+                  && isValidId(incoming().lastPoReceiptId)
+                  && exists(/databases/$(database)/documents/stores/$(storeId)/purchaseOrders/$(incoming().lastPoReceiptId))
+                  && getAfter(/databases/$(database)/documents/stores/$(storeId)/purchaseOrders/$(incoming().lastPoReceiptId)).data.updatedAt == request.time
+                )
+              )
             )
           );
         allow delete: if isValidId(storeId) && isValidId(productId) && isStoreManager(storeId);
+      }
+
+      // Stock Adjustments Subcollection (Immutable Manual & PO Inventory Audit Log)
+      match /stockAdjustments/{adjustmentId} {
+        allow get: if isValidId(storeId) && isValidId(adjustmentId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(adjustmentId)
+          && isValidStockAdjustment(incoming())
+          && incoming().staffUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/stores/$(storeId)/products/$(incoming().productId))
+          && getAfter(/databases/$(database)/documents/stores/$(storeId)/products/$(incoming().productId)).data.updatedAt == request.time
+          && getAfter(/databases/$(database)/documents/stores/$(storeId)/products/$(incoming().productId)).data.stockQty == incoming().newQty
+          && (
+            (
+              isStoreManager(storeId)
+              && incoming().source in ['quick_button', 'stocktake', 'editor']
+            )
+            ||
+            (
+              isStoreMember(storeId)
+              && incoming().source == 'purchase_order'
+              && incoming().reasonCode == 'restock'
+              && incoming().newQty > incoming().previousQty
+              && 'purchaseOrderId' in incoming()
+              && incoming().purchaseOrderId is string
+              && isValidId(incoming().purchaseOrderId)
+              && exists(/databases/$(database)/documents/stores/$(storeId)/purchaseOrders/$(incoming().purchaseOrderId))
+              && getAfter(/databases/$(database)/documents/stores/$(storeId)/purchaseOrders/$(incoming().purchaseOrderId)).data.updatedAt == request.time
+            )
+          );
+        allow update, delete: if false;
+      }
+
+      // Suppliers Subcollection (Wholesale Vendor Directory)
+      match /suppliers/{supplierId} {
+        allow get: if isValidId(storeId) && isValidId(supplierId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(supplierId)
+          && isValidSupplier(incoming())
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreManager(storeId);
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(supplierId)
+          && isValidSupplier(incoming())
+          && isStoreManager(storeId)
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'contactName', 'email', 'phone', 'leadTimeDays',
+            'paymentTerms', 'notes', 'active', 'updatedAt'
+          ]);
+        allow delete: if isValidId(storeId) && isValidId(supplierId) && isStoreManager(storeId);
+      }
+
+      // Purchase Orders Subcollection (Vendor Ordering & Barcode Receiving)
+      match /purchaseOrders/{poId} {
+        allow get: if isValidId(storeId) && isValidId(poId) && isStoreMember(storeId);
+        allow list: if isValidId(storeId) && isStoreMember(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(poId)
+          && isValidPurchaseOrder(incoming())
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status == 'ordered'
+          && incoming().receivedEvents.size() == 0
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreMember(storeId);
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(poId)
+          && isValidPurchaseOrder(incoming())
+          && existing().status in ['ordered', 'partial']
+          && incoming().poNumber == existing().poNumber
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdByName == existing().createdByName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isStoreMember(storeId)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'supplierId', 'vendorName', 'status', 'notes', 'items', 'receivedEvents',
+            'lastReceivedByUid', 'lastReceivedByName', 'receivedAt', 'updatedAt'
+          ]);
+        allow delete: if false;
       }
 
       // Customers Subcollection (CRM & Loyalty)
@@ -680,6 +931,21 @@ service cloud.firestore {
             && getAfter(/databases/$(database)/documents/stores/$(storeId)/shifts/$(shiftId)).data.updatedAt == request.time;
           allow update, delete: if false;
         }
+      }
+
+      // Store Activity Audit Subcollection (Immutable Settings & Staff Action Log)
+      match /activityAudit/{entryId} {
+        allow get: if isValidId(storeId) && isValidId(entryId) && isStoreManager(storeId);
+        allow list: if isValidId(storeId) && isStoreManager(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(entryId)
+          && isValidStoreActivityAudit(incoming())
+          && incoming().actorUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && isStoreManager(storeId)
+          && (incoming().actorRole == 'manager' || isStoreOwner(storeId));
+        allow update, delete: if false;
       }
     }
   }

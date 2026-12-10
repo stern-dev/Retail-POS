@@ -1,13 +1,20 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Check, RotateCcw, Search } from 'lucide-react';
-import { Product } from '../types/pos';
+import { Product, SCHEMA_LIMITS, StockAdjustmentReason } from '../types/pos';
 import { computeStocktakeRow, StocktakeMode } from '../lib/catalogImport';
-import { applyBulkStocktake } from '../services/posService';
+import {
+  defaultReasonForAdjustment,
+  STOCK_ADJUSTMENT_REASON_OPTIONS,
+} from '../lib/stockAdjustment';
+import { applyBulkStocktake, StocktakeAdjustmentInput } from '../services/posService';
+import { productMatchesSearchQuery } from '../lib/barcodeMatching';
 
 interface QuickStocktakeSheetProps {
   storeId: string;
   products: Product[];
   isOnline: boolean;
+  staffUid?: string;
+  staffName?: string;
   onApplied?: (updatedCount: number) => void;
   onClose: () => void;
 }
@@ -18,6 +25,8 @@ export function QuickStocktakeSheet({
   storeId,
   products,
   isOnline,
+  staffUid = 'manager',
+  staffName = 'Manager',
   onApplied,
   onClose,
 }: QuickStocktakeSheetProps) {
@@ -25,6 +34,9 @@ export function QuickStocktakeSheet({
   const [filter, setFilter] = useState<SheetFilter>('all');
   const [search, setSearch] = useState('');
   const [inputsById, setInputsById] = useState<Record<string, string>>({});
+  const [reasonCode, setReasonCode] = useState<StockAdjustmentReason>('stocktake');
+  const [reasonOverridden, setReasonOverridden] = useState(false);
+  const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -55,7 +67,7 @@ export function QuickStocktakeSheet({
     let modifiedCount = 0;
     let invalidCount = 0;
     let netDelta = 0;
-    const adjustments: Array<{ productId: string; newStockQty: number }> = [];
+    const adjustments: StocktakeAdjustmentInput[] = [];
 
     for (const p of trackedProducts) {
       const calc = evaluations.get(p.id);
@@ -65,7 +77,13 @@ export function QuickStocktakeSheet({
       } else if (calc.hasChange) {
         modifiedCount += 1;
         netDelta += calc.delta;
-        adjustments.push({ productId: p.id, newStockQty: calc.newStockQty });
+        adjustments.push({
+          productId: p.id,
+          sku: p.sku,
+          productName: p.name,
+          previousQty: p.stockQty,
+          newStockQty: calc.newStockQty,
+        });
       }
     }
 
@@ -73,7 +91,6 @@ export function QuickStocktakeSheet({
   }, [trackedProducts, evaluations]);
 
   const visibleProducts = useMemo(() => {
-    const q = search.trim().toLowerCase();
     return trackedProducts.filter((p) => {
       if (filter === 'low' && p.stockQty > p.lowStockThreshold) {
         return false;
@@ -81,13 +98,7 @@ export function QuickStocktakeSheet({
       if (filter === 'modified' && !evaluations.get(p.id)?.hasChange) {
         return false;
       }
-      if (!q) return true;
-      return (
-        p.name.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        p.category.toLowerCase().includes(q)
-      );
+      return productMatchesSearchQuery(p, search);
     });
   }, [trackedProducts, filter, search, evaluations]);
 
@@ -96,6 +107,9 @@ export function QuickStocktakeSheet({
     setMode(nextMode);
     setInputsById({});
     setError(null);
+    if (!reasonOverridden) {
+      setReasonCode(defaultReasonForAdjustment(0, 'stocktake', nextMode));
+    }
   };
 
   const handleRowInput = (productId: string, val: string) => {
@@ -134,9 +148,19 @@ export function QuickStocktakeSheet({
     setError(null);
     setProgress({ done: 0, total: summary.adjustments.length });
     try {
-      const updated = await applyBulkStocktake(storeId, summary.adjustments, (done, total) => {
-        setProgress({ done, total });
-      });
+      const updated = await applyBulkStocktake(
+        storeId,
+        summary.adjustments,
+        (done, total) => {
+          setProgress({ done, total });
+        },
+        {
+          reasonCode,
+          note,
+          staffUid,
+          staffName,
+        },
+      );
       onApplied?.(updated);
       onClose();
     } catch (err) {
@@ -290,6 +314,45 @@ export function QuickStocktakeSheet({
               ? `Applying (${progress.done}/${progress.total})...`
               : `Apply Stocktake (${summary.modifiedCount})`}
           </button>
+        </div>
+      </div>
+
+      {/* Audit Reason & Note Bar */}
+      <div className="glass-panel border rounded-xl p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <div className="flex items-center gap-2.5 sm:w-64">
+          <label
+            htmlFor="stocktake-reason-select"
+            className="text-xs font-medium text-[#94A3B8] whitespace-nowrap"
+          >
+            Log Reason
+          </label>
+          <select
+            id="stocktake-reason-select"
+            value={reasonCode}
+            onChange={(e) => {
+              setReasonCode(e.target.value as StockAdjustmentReason);
+              setReasonOverridden(true);
+            }}
+            aria-label="Stocktake reason code"
+            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg glass-inset border text-xs font-medium text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+          >
+            {STOCK_ADJUSTMENT_REASON_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex-1">
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={SCHEMA_LIMITS.ADJUSTMENT_NOTE_MAX}
+            placeholder="Optional audit note (e.g. Monthly cycle count, Supplier PO #412)..."
+            aria-label="Stocktake adjustment note"
+            className="w-full px-3.5 py-1.5 rounded-lg glass-inset border text-xs text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+          />
         </div>
       </div>
 

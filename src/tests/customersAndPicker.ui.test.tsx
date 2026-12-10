@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Timestamp } from 'firebase/firestore';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -9,6 +10,7 @@ import {
   createCustomer,
   deleteCustomer,
   fetchCustomerOrders,
+  fetchLoyaltyOrdersRange,
   updateCustomerProfile,
 } from '../services/posService';
 
@@ -32,6 +34,11 @@ vi.mock('../services/posService', () => ({
   createCustomer: vi.fn(),
   deleteCustomer: vi.fn(),
   fetchCustomerOrders: vi.fn(),
+  fetchLoyaltyOrdersRange: vi.fn().mockResolvedValue({
+    orders: [],
+    truncated: false,
+    fromOfflineFallback: false,
+  }),
   updateCustomerProfile: vi.fn(),
 }));
 
@@ -39,6 +46,7 @@ const mockedCreateCustomer = vi.mocked(createCustomer);
 const mockedUpdateCustomer = vi.mocked(updateCustomerProfile);
 const mockedDeleteCustomer = vi.mocked(deleteCustomer);
 const mockedFetchCustomerOrders = vi.mocked(fetchCustomerOrders);
+const mockedFetchLoyaltyOrders = vi.mocked(fetchLoyaltyOrdersRange);
 
 const sampleStore: Store = {
   id: 'store_1',
@@ -256,5 +264,111 @@ describe('CustomerPickerModal & CustomersView UI Integration', () => {
     await user.click(screen.getByRole('button', { name: 'Delete' }));
     await user.click(screen.getByRole('button', { name: 'Confirm Delete' }));
     expect(mockedDeleteCustomer).toHaveBeenCalledWith('store_1', 'c1');
+  });
+
+  it('switches to Loyalty sub-tab, displays redemptions and participation trends, and opens Top Spender detail modal', async () => {
+    const user = userEvent.setup();
+    const now = new Date();
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 13, 0);
+
+    const thirtyDayOrders: Order[] = [
+      {
+        id: 'ord_loy_1',
+        receiptNumber: 'CL-LOY-101',
+        shiftId: 'shift_1',
+        cashierUid: 'mgr_1',
+        cashierName: 'Alex',
+        status: 'completed',
+        items: [],
+        subtotalCents: 6500,
+        discountType: 'none',
+        discountValue: 0,
+        discountCents: 0,
+        taxRatePercent: 0,
+        taxCents: 0,
+        tipCents: 0,
+        totalCents: 6000,
+        paymentMethod: 'card',
+        cashTenderedCents: 0,
+        cardPaidCents: 6000,
+        changeDueCents: 0,
+        orderNote: '',
+        customerId: 'c1',
+        customerName: 'Maya Lin',
+        loyaltyPointsEarned: 60,
+        loyaltyPointsRedeemed: 100,
+        loyaltyDiscountCents: 500,
+        createdAt: Timestamp.fromDate(yesterday),
+      },
+      {
+        id: 'ord_loy_2',
+        receiptNumber: 'CL-LOY-102',
+        shiftId: 'shift_1',
+        cashierUid: 'mgr_1',
+        cashierName: 'Alex',
+        status: 'completed',
+        items: [],
+        subtotalCents: 2000,
+        discountType: 'none',
+        discountValue: 0,
+        discountCents: 0,
+        taxRatePercent: 0,
+        taxCents: 0,
+        tipCents: 0,
+        totalCents: 2000,
+        paymentMethod: 'cash',
+        cashTenderedCents: 2000,
+        cardPaidCents: 0,
+        changeDueCents: 0,
+        orderNote: '',
+        customerId: null,
+        createdAt: Timestamp.fromDate(now),
+      },
+    ];
+
+    mockedFetchLoyaltyOrders.mockResolvedValue({
+      orders: thirtyDayOrders,
+      truncated: false,
+      fromOfflineFallback: false,
+    });
+    mockedFetchCustomerOrders.mockResolvedValue([thirtyDayOrders[0]]);
+
+    render(
+      <CustomersView
+        store={sampleStore}
+        customers={sampleCustomers}
+        orders={thirtyDayOrders}
+        canManageCustomers
+        isOnline
+      />,
+    );
+
+    await user.click(screen.getByRole('tab', { name: 'Loyalty' }));
+
+    expect((await screen.findAllByText('100 pts')).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('60 pts')).toBeInTheDocument();
+    expect(screen.getByText('50%')).toBeInTheDocument();
+    expect(screen.getByText('1 of 2 orders attached')).toBeInTheDocument();
+
+    // Switch chart metric between Points Activity and Order Attachment
+    await user.click(screen.getByRole('button', { name: 'Order Attachment' }));
+    expect(screen.getByText('Daily member-attached orders vs. guest checkouts')).toBeInTheDocument();
+
+    // Switch timeframe to Last 7 Days and trigger range query
+    await user.click(screen.getByRole('button', { name: 'Last 7 Days' }));
+    await waitFor(() => {
+      expect(mockedFetchLoyaltyOrders).toHaveBeenCalledTimes(2);
+    });
+
+    // Toggle Top Spenders to Lifetime Spend and verify Sam Patel & Maya Lin are clickable
+    await user.click(screen.getByRole('button', { name: 'Lifetime Spend' }));
+    expect(screen.getByText('Sam Patel')).toBeInTheDocument();
+
+    // Click Maya Lin in Top Spenders Leaderboard -> opens shared Customer Detail modal
+    await user.click(screen.getByText('Maya Lin'));
+    await waitFor(() => {
+      expect(mockedFetchCustomerOrders).toHaveBeenCalledWith('store_1', 'c1', 50);
+    });
+    expect(await screen.findByText('CL-LOY-101')).toBeInTheDocument();
   });
 });
