@@ -233,15 +233,32 @@
     display: flex !important;
     flex-direction: column !important;
     align-items: center !important;
-    gap: 4mm !important;
+    gap: 3mm !important;
     width: 100% !important;
     max-width: 58mm !important;
     margin: 0 auto !important;
+  }
+
+  .print-label-thermal[data-thermal-size="2x1"] {
+    max-width: 2in !important;
+  }
+
+  .print-label-thermal[data-thermal-size="2.25x1.25"] {
+    max-width: 2.25in !important;
+  }
+
+  .print-label-thermal[data-thermal-size="3x2"] {
+    max-width: 3in !important;
+  }
+
+  .print-label-thermal[data-thermal-size="58mm"] {
+    max-width: 58mm !important;
   }
 
   .print-label-card {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
     border-color: #d4d4d8 !important;
+    box-shadow: none !important;
   }
 }

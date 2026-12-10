@@ -28,3 +28,5 @@
 10. **Negative Points / Cash Drop / Mismatched Stock Delta Poisoning**: Creating a `ShiftCashEvent` with `amountCents <= 0`, updating a Customer with `pointsBalance: -50`, or creating a `StockAdjustment` with `deltaQty == 0` or `deltaQty != newQty - previousQty` -> Blocked by `isValidShiftCashEvent()` / `isValidCustomer()` / `isValidStockAdjustment()`.
 11. **Unbounded Refund Events Array**: Updating an Order with > 30 `refundEvents` -> Blocked by `data.refundEvents.size() <= 30`.
 12. **Cross-Tenant List Scraping**: Querying `/stores/{otherStoreId}/customers` or `/stores/{otherStoreId}/stockAdjustments` without membership in `otherStoreId` -> Blocked by `isStoreMember(storeId)`.
+13. **Cashier Label Preset Escalation or Oversized Overrides**: A Cashier reading/writing `/stores/{storeId}/labelPresets/{presetId}` or a Manager submitting > 50 `skuOverrides` or invalid `thermalSize` -> Blocked by `isStoreManager(storeId)` and `isValidLabelPreset()`.
+

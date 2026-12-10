@@ -458,6 +458,57 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: LabelPreset
+    function isValidLabelPresetFields(f) {
+      return f is map
+        && f.keys().hasAll([
+          'showTitle', 'showPrice', 'showCompareAt', 'showTagNote',
+          'showStoreName', 'showSku', 'priceEmphasis'
+        ])
+        && f.keys().hasOnly([
+          'showTitle', 'showPrice', 'showCompareAt', 'showTagNote',
+          'showStoreName', 'showSku', 'priceEmphasis'
+        ])
+        && f.showTitle is bool
+        && f.showPrice is bool
+        && f.showCompareAt is bool
+        && f.showTagNote is bool
+        && f.showStoreName is bool
+        && f.showSku is bool
+        && f.priceEmphasis in ['standard', 'bold'];
+    }
+
+    function isValidLabelSkuOverride(entry) {
+      return entry is map
+        && entry.keys().hasAll(['productId', 'customPriceCents', 'compareAtCents', 'tagNote'])
+        && entry.keys().hasOnly(['productId', 'customPriceCents', 'compareAtCents', 'tagNote'])
+        && entry.productId is string && isValidId(entry.productId)
+        && (entry.customPriceCents == null || (entry.customPriceCents is int && entry.customPriceCents >= 0 && entry.customPriceCents <= 100000000))
+        && (entry.compareAtCents == null || (entry.compareAtCents is int && entry.compareAtCents >= 0 && entry.compareAtCents <= 100000000))
+        && entry.tagNote is string && entry.tagNote.size() <= 24;
+    }
+
+    function isValidLabelPreset(data) {
+      return data.keys().hasAll([
+        'name', 'layout', 'thermalSize', 'fields', 'skuOverrides',
+        'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'name', 'layout', 'thermalSize', 'fields', 'skuOverrides',
+        'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+      && data.layout in ['grid', 'thermal']
+      && data.thermalSize in ['2x1', '2.25x1.25', '3x2', '58mm']
+      && isValidLabelPresetFields(data.fields)
+      && data.skuOverrides is list && data.skuOverrides.size() <= 50
+      && (data.skuOverrides.size() == 0 || isValidLabelSkuOverride(data.skuOverrides[0]))
+      && data.createdByUid is string && isValidId(data.createdByUid)
+      && data.updatedByUid is string && isValidId(data.updatedByUid)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // Staff Invites Collection (Email Invitations & Employee Membership Lookup)
     match /staffInvites/{inviteId} {
       allow get: if isVerifiedUser()
@@ -946,6 +997,44 @@ service cloud.firestore {
           && isStoreManager(storeId)
           && (incoming().actorRole == 'manager' || isStoreOwner(storeId));
         allow update, delete: if false;
+      }
+
+      // Label Presets Subcollection (Manager & Owner Custom Thermal Templates)
+      match /labelPresets/{presetId} {
+        allow get: if isValidId(storeId) && isValidId(presetId) && isStoreManager(storeId);
+        allow list: if isValidId(storeId) && isStoreManager(storeId);
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(presetId)
+          && isValidLabelPreset(incoming())
+          && incoming().createdByUid == request.auth.uid
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreManager(storeId);
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(presetId)
+          && isValidLabelPreset(incoming())
+          && isStoreManager(storeId)
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'updatedByUid', 'updatedAt'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'layout', 'thermalSize', 'fields', 'skuOverrides', 'updatedByUid', 'updatedAt'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'layout', 'thermalSize', 'fields', 'skuOverrides', 'updatedByUid', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(storeId) && isValidId(presetId) && isStoreManager(storeId);
       }
     }
   }

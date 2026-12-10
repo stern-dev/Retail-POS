@@ -1046,6 +1046,66 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LabelPreset": {
+      "title": "LabelPreset",
+      "description": "Shared store thermal barcode and custom pricing sticker template preset for owners and managers.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the saved thermal label preset."
+        },
+        "layout": {
+          "type": "string",
+          "enum": ["grid", "thermal"]
+        },
+        "thermalSize": {
+          "type": "string",
+          "enum": ["2x1", "2.25x1.25", "3x2", "58mm"]
+        },
+        "fields": {
+          "type": "object",
+          "description": "Visible label fields and sticker price emphasis settings."
+        },
+        "skuOverrides": {
+          "type": "array",
+          "description": "Bounded list (max 50) of per-SKU custom sticker prices, compare-at prices, and tag notes."
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "name",
+        "layout",
+        "thermalSize",
+        "fields",
+        "skuOverrides",
+        "createdByUid",
+        "updatedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1096,6 +1156,10 @@
     "/stores/{storeId}/staff/{memberUid}": {
       "schema": { "$ref": "#/entities/StoreStaffMember" },
       "description": "Authoritative accepted staff members and roles for a store."
+    },
+    "/stores/{storeId}/labelPresets/{presetId}": {
+      "schema": { "$ref": "#/entities/LabelPreset" },
+      "description": "Shared thermal label and custom pricing presets accessible to store owners and managers."
     },
     "/staffInvites/{inviteId}": {
       "schema": { "$ref": "#/entities/StaffInvite" },

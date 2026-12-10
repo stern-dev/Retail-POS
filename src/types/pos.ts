@@ -48,6 +48,10 @@ export const SCHEMA_LIMITS = {
   SUPPLIER_PHONE_MAX: 40,
   SUPPLIER_TERMS_MAX: 60,
   SUPPLIER_NOTES_MAX: 300,
+  LABEL_PRESET_NAME_MAX: 60,
+  LABEL_PRESET_OVERRIDES_MAX: 50,
+  LABEL_TAG_NOTE_MAX: 24,
+  LABEL_PRESET_FETCH_LIMIT: 50,
 } as const;
 
 export const DEFAULT_LOYALTY_CONFIG = {
@@ -422,6 +426,40 @@ export interface StoreActivityAuditEntry {
   actorRole: 'owner' | 'manager';
   changes: StoreActivityAuditDiff[];
   createdAt?: Timestamp | null;
+}
+
+export type LabelPresetLayout = 'grid' | 'thermal';
+export type LabelPresetThermalSize = '2x1' | '2.25x1.25' | '3x2' | '58mm';
+export type LabelPresetPriceEmphasis = 'standard' | 'bold';
+
+export interface LabelPresetFields {
+  showTitle: boolean;
+  showPrice: boolean;
+  showCompareAt: boolean;
+  showTagNote: boolean;
+  showStoreName: boolean;
+  showSku: boolean;
+  priceEmphasis: LabelPresetPriceEmphasis;
+}
+
+export interface LabelPresetSkuOverride {
+  productId: string;
+  customPriceCents: number | null;
+  compareAtCents: number | null;
+  tagNote: string;
+}
+
+export interface LabelPreset {
+  id: string;
+  name: string;
+  layout: LabelPresetLayout;
+  thermalSize: LabelPresetThermalSize;
+  fields: LabelPresetFields;
+  skuOverrides: LabelPresetSkuOverride[];
+  createdByUid: string;
+  updatedByUid: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export type WorkspaceTab = 'register' | 'inventory' | 'orders' | 'customers' | 'analytics';

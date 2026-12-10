@@ -7,10 +7,12 @@ import {
   ClipboardCheck,
   Edit2,
   FileSpreadsheet,
+  FileText,
   History,
   Package,
   PackagePlus,
   Plus,
+  Printer,
   Search,
   Trash2,
   X,
@@ -32,6 +34,14 @@ import {
 import { adjustProductStock, deleteProduct, fetchSuppliers } from '../services/posService';
 import { productMatchesSearchQuery } from '../lib/barcodeMatching';
 import { getCategoryAccentStyle } from '../lib/themeAccents';
+import {
+  LabelPrintLayout,
+  QuickPrintPrefs,
+  computeQuickPrintLabelCount,
+  loadQuickPrintPrefs,
+  mergeSavedProductIntoCatalog,
+  saveQuickPrintPrefs,
+} from '../lib/thermalLabels';
 import { ProductEditorModal } from './ProductEditorModal';
 import { BulkImportModal } from './BulkImportModal';
 import { QuickStocktakeSheet } from './QuickStocktakeSheet';
@@ -39,6 +49,7 @@ import { StockAdjustmentLog } from './StockAdjustmentLog';
 import { BarcodeLabelModal } from './BarcodeLabelModal';
 import { PurchaseOrdersTab } from './PurchaseOrdersTab';
 import { SuppliersTab } from './SuppliersTab';
+import { DocumentAnalyzerTab } from './DocumentAnalyzerTab';
 
 interface InventoryViewProps {
   store: Store;
@@ -50,7 +61,7 @@ interface InventoryViewProps {
 }
 
 type StockFilter = 'all' | 'low' | 'out' | 'inactive';
-type InventorySubTab = 'catalog' | 'po' | 'suppliers' | 'log';
+type InventorySubTab = 'catalog' | 'po' | 'suppliers' | 'log' | 'docs';
 
 interface QuickAdjustDraft {
   productId: string;
@@ -75,8 +86,13 @@ export function InventoryView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [stocktakeOpen, setStocktakeOpen] = useState(false);
-  const [labelPrinterCounts, setLabelPrinterCounts] = useState<Record<string, number> | null>(
-    null,
+  const [labelStudioLaunch, setLabelStudioLaunch] = useState<{
+    counts: Record<string, number>;
+    initialLayoutOverride?: LabelPrintLayout;
+  } | null>(null);
+  const [recentlySavedProduct, setRecentlySavedProduct] = useState<Product | null>(null);
+  const [quickPrintPrefs, setQuickPrintPrefs] = useState<QuickPrintPrefs>(
+    () => loadQuickPrintPrefs(),
   );
   const [bannerNotice, setBannerNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -87,6 +103,16 @@ export function InventoryView({
   const [suppliersLoading, setSuppliersLoading] = useState(false);
   const [suppliersOfflineFallback, setSuppliersOfflineFallback] = useState(false);
   const [pendingSupplierIdForPo, setPendingSupplierIdForPo] = useState<string | null>(null);
+
+  const updateQuickPrintPrefs = useCallback((next: QuickPrintPrefs) => {
+    setQuickPrintPrefs(next);
+    saveQuickPrintPrefs(next);
+  }, []);
+
+  const effectiveProductsForLabels = useMemo(
+    () => mergeSavedProductIntoCatalog(products, recentlySavedProduct),
+    [products, recentlySavedProduct],
+  );
 
   const resolvedStaffUid = staffUid || auth.currentUser?.uid || 'manager';
   const resolvedStaffName =
@@ -119,6 +145,12 @@ export function InventoryView({
     const timer = setTimeout(() => setBannerNotice(null), 6000);
     return () => clearTimeout(timer);
   }, [bannerNotice]);
+
+  useEffect(() => {
+    if (!canManageCatalog && subTab === 'docs') {
+      setSubTab('catalog');
+    }
+  }, [canManageCatalog, subTab]);
 
   const stats = useMemo(() => {
     let totalUnits = 0;
@@ -311,18 +343,101 @@ export function InventoryView({
               <History className="w-3.5 h-3.5" />
               Adjustment Log
             </button>
+            {canManageCatalog && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab === 'docs'}
+                onClick={() => setSubTab('docs')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  subTab === 'docs'
+                    ? 'bg-[#242936] text-amber-300'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Document Analyzer
+              </button>
+            )}
           </div>
         </div>
 
         {subTab === 'catalog' && (
           <div className="flex flex-wrap items-center gap-2">
+            {canManageCatalog && (
+              <div className="inline-flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={quickPrintPrefs.enabled}
+                  data-testid="inventory-quick-print-toggle"
+                  onClick={() =>
+                    updateQuickPrintPrefs({
+                      ...quickPrintPrefs,
+                      enabled: !quickPrintPrefs.enabled,
+                    })
+                  }
+                  className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    quickPrintPrefs.enabled
+                      ? 'bg-amber-500/15 border-amber-500/60 text-amber-300'
+                      : 'glass-surface text-[#CBD5E1] hover:border-amber-500/60 hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  <Printer className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                  Quick-Print
+                </button>
+                {quickPrintPrefs.enabled && (
+                  <div
+                    role="group"
+                    aria-label="Quick-print sticker count"
+                    data-testid="inventory-quick-print-copy-mode"
+                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#090B0E]/80 border border-white/[0.08]"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={quickPrintPrefs.copyMode === 'single'}
+                      onClick={() =>
+                        updateQuickPrintPrefs({
+                          ...quickPrintPrefs,
+                          copyMode: 'single',
+                        })
+                      }
+                      className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                        quickPrintPrefs.copyMode === 'single'
+                          ? 'bg-white/[0.12] text-[#F1F5F9]'
+                          : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      1 Label
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={quickPrintPrefs.copyMode === 'match_stock'}
+                      onClick={() =>
+                        updateQuickPrintPrefs({
+                          ...quickPrintPrefs,
+                          copyMode: 'match_stock',
+                        })
+                      }
+                      className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                        quickPrintPrefs.copyMode === 'match_stock'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      Match Stock
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <button
               type="button"
               onClick={() => {
                 setBannerNotice(null);
-                setLabelPrinterCounts({});
+                setLabelStudioLaunch({ counts: {} });
               }}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Barcode className="w-4 h-4 text-amber-400" />
               Print Labels
@@ -335,7 +450,7 @@ export function InventoryView({
                     setBannerNotice(null);
                     setStocktakeOpen(true);
                   }}
-                  className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-sage-500/60 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-sage-500/60 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <ClipboardCheck className="w-4 h-4 text-sage-400" />
                   Stocktake Sheet
@@ -346,7 +461,7 @@ export function InventoryView({
                     setBannerNotice(null);
                     setShowBulkImport(true);
                   }}
-                  className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg glass-surface border text-xs font-medium text-[#F1F5F9] hover:border-amber-500/60 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <FileSpreadsheet className="w-4 h-4 text-amber-400" />
                   Bulk Import
@@ -354,7 +469,7 @@ export function InventoryView({
                 <button
                   type="button"
                   onClick={() => setEditingProduct(null)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-4 h-4" />
                   Add Product
@@ -409,6 +524,8 @@ export function InventoryView({
           refreshNonce={logRefreshNonce}
           onBackToCatalog={() => setSubTab('catalog')}
         />
+      ) : subTab === 'docs' && canManageCatalog ? (
+        <DocumentAnalyzerTab store={store} isOnline={isOnline} />
       ) : subTab === 'po' ? (
         <PurchaseOrdersTab
           store={store}
@@ -421,7 +538,7 @@ export function InventoryView({
           staffUid={resolvedStaffUid}
           staffName={resolvedStaffName}
           onAdjustmentsCommitted={() => setLogRefreshNonce((n) => n + 1)}
-          onPrintLabels={(counts) => setLabelPrinterCounts(counts)}
+          onPrintLabels={(counts) => setLabelStudioLaunch({ counts })}
         />
       ) : subTab === 'suppliers' ? (
         <SuppliersTab
@@ -631,7 +748,9 @@ export function InventoryView({
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => setLabelPrinterCounts({ [product.id]: 1 })}
+                                  onClick={() =>
+                                    setLabelStudioLaunch({ counts: { [product.id]: 1 } })
+                                  }
                                   className="p-1.5 rounded text-[#94A3B8] hover:text-amber-300 hover:bg-[#090B0E] cursor-pointer"
                                   aria-label={`Print barcode label for ${product.name}`}
                                   title="Print barcode label"
@@ -825,11 +944,24 @@ export function InventoryView({
           suppliers={suppliers}
           staffUid={resolvedStaffUid}
           staffName={resolvedStaffName}
-          onSaved={() => setLogRefreshNonce((n) => n + 1)}
+          quickPrintPrefs={quickPrintPrefs}
+          onChangeQuickPrintPrefs={updateQuickPrintPrefs}
+          onSaved={(saved) => {
+            setRecentlySavedProduct(saved);
+            setLogRefreshNonce((n) => n + 1);
+          }}
           onSaveAndPrint={(saved) => {
+            const labelQty = computeQuickPrintLabelCount(saved, quickPrintPrefs.copyMode);
+            setRecentlySavedProduct(saved);
             setLogRefreshNonce((n) => n + 1);
             setEditingProduct(undefined);
-            setLabelPrinterCounts({ [saved.id]: 1 });
+            setBannerNotice(
+              `Saved ${saved.name} · Opened thermal labels (${labelQty} sticker${labelQty === 1 ? '' : 's'}).`,
+            );
+            setLabelStudioLaunch({
+              counts: { [saved.id]: labelQty },
+              initialLayoutOverride: 'thermal',
+            });
           }}
           onClose={() => setEditingProduct(undefined)}
         />
@@ -858,12 +990,17 @@ export function InventoryView({
         />
       )}
 
-      {labelPrinterCounts !== null && (
+      {labelStudioLaunch !== null && (
         <BarcodeLabelModal
           store={store}
-          products={products}
-          initialSelectedCounts={labelPrinterCounts}
-          onClose={() => setLabelPrinterCounts(null)}
+          products={effectiveProductsForLabels}
+          initialSelectedCounts={labelStudioLaunch.counts}
+          initialLayoutOverride={labelStudioLaunch.initialLayoutOverride}
+          canCustomizePricing={canManageCatalog}
+          onClose={() => {
+            setLabelStudioLaunch(null);
+            setRecentlySavedProduct(null);
+          }}
         />
       )}
     </div>

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Camera, Plus, Trash2, X } from 'lucide-react';
+import { Camera, Plus, Printer, Trash2, X } from 'lucide-react';
 import {
   ModifierGroup,
   Product,
@@ -19,6 +19,11 @@ import {
   normalizeBarcode,
   sanitizeVendorBarcodes,
 } from '../lib/barcodeMatching';
+import {
+  QuickPrintPrefs,
+  loadQuickPrintPrefs,
+  saveQuickPrintPrefs,
+} from '../lib/thermalLabels';
 import { fetchSuppliers, saveProduct } from '../services/posService';
 import { CameraScannerModal } from './CameraScannerModal';
 
@@ -32,6 +37,8 @@ interface ProductEditorModalProps {
   initialBarcode?: string;
   staffUid?: string;
   staffName?: string;
+  quickPrintPrefs?: QuickPrintPrefs;
+  onChangeQuickPrintPrefs?: (next: QuickPrintPrefs) => void;
   onSaved?: (product: Product) => void;
   onSaveAndPrint?: (product: Product) => void;
   onClose: () => void;
@@ -47,11 +54,26 @@ export function ProductEditorModal({
   initialBarcode = '',
   staffUid = 'manager',
   staffName = 'Manager',
+  quickPrintPrefs,
+  onChangeQuickPrintPrefs,
   onSaved,
   onSaveAndPrint,
   onClose,
 }: ProductEditorModalProps) {
   const [loadedSuppliers, setLoadedSuppliers] = useState<Supplier[]>([]);
+  const [internalQuickPrintPrefs, setInternalQuickPrintPrefs] = useState<QuickPrintPrefs>(
+    () => quickPrintPrefs ?? loadQuickPrintPrefs(),
+  );
+  const activeQuickPrintPrefs = quickPrintPrefs ?? internalQuickPrintPrefs;
+
+  const updateQuickPrintPrefs = (next: QuickPrintPrefs) => {
+    saveQuickPrintPrefs(next);
+    if (onChangeQuickPrintPrefs) {
+      onChangeQuickPrintPrefs(next);
+    } else {
+      setInternalQuickPrintPrefs(next);
+    }
+  };
   const effectiveSuppliers = suppliers ?? loadedSuppliers;
   const activeSuppliers = useMemo(
     () => effectiveSuppliers.filter((s) => s.active),
@@ -245,7 +267,7 @@ export function ProductEditorModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await saveCurrentProduct(false);
+    await saveCurrentProduct(activeQuickPrintPrefs.enabled && Boolean(onSaveAndPrint));
   };
 
   return (
@@ -785,31 +807,112 @@ export function ProductEditorModal({
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-white/10 glass-inset flex flex-wrap justify-end gap-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 rounded-lg glass-surface border text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer"
-          >
-            Cancel
-          </button>
-          {onSaveAndPrint && (
+        <div className="px-6 py-4 border-t border-white/10 glass-inset flex flex-wrap items-center justify-between gap-3">
+          {onSaveAndPrint ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={activeQuickPrintPrefs.enabled}
+                data-testid="editor-quick-print-toggle"
+                onClick={() =>
+                  updateQuickPrintPrefs({
+                    ...activeQuickPrintPrefs,
+                    enabled: !activeQuickPrintPrefs.enabled,
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                  activeQuickPrintPrefs.enabled
+                    ? 'bg-amber-500/15 border-amber-500/60 text-amber-300'
+                    : 'glass-surface text-[#CBD5E1] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                Quick-Print Thermal
+              </button>
+
+              {activeQuickPrintPrefs.enabled && (
+                <div
+                  role="group"
+                  aria-label="Quick-print sticker count"
+                  data-testid="editor-quick-print-copy-mode"
+                  className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#090B0E]/80 border border-white/[0.08]"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={activeQuickPrintPrefs.copyMode === 'single'}
+                    onClick={() =>
+                      updateQuickPrintPrefs({
+                        ...activeQuickPrintPrefs,
+                        copyMode: 'single',
+                      })
+                    }
+                    className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                      activeQuickPrintPrefs.copyMode === 'single'
+                        ? 'bg-white/[0.12] text-[#F1F5F9]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    1 Label
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={activeQuickPrintPrefs.copyMode === 'match_stock'}
+                    onClick={() =>
+                      updateQuickPrintPrefs({
+                        ...activeQuickPrintPrefs,
+                        copyMode: 'match_stock',
+                      })
+                    }
+                    className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0 ${
+                      activeQuickPrintPrefs.copyMode === 'match_stock'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    Match Stock
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div />
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
             <button
               type="button"
-              onClick={() => void saveCurrentProduct(true)}
-              disabled={saving}
-              className="px-4 py-2 rounded-lg glass-surface border hover:border-amber-500/60 text-xs font-medium text-amber-300 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg glass-surface border text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap shrink-0"
             >
-              {saving ? 'Saving...' : 'Save & Print Label'}
+              Cancel
             </button>
-          )}
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
-          >
-            {saving ? 'Saving...' : product ? 'Save Changes' : 'Create Product'}
-          </button>
+            {onSaveAndPrint && !activeQuickPrintPrefs.enabled && (
+              <button
+                type="button"
+                onClick={() => void saveCurrentProduct(true)}
+                disabled={saving}
+                className="px-4 py-2 rounded-lg glass-surface border hover:border-amber-500/60 text-xs font-medium text-amber-300 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {saving ? 'Saving...' : 'Save & Print Label'}
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-5 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {saving
+                ? 'Saving...'
+                : activeQuickPrintPrefs.enabled && onSaveAndPrint
+                  ? product
+                    ? 'Save & Review Label'
+                    : 'Create & Review Label'
+                  : product
+                    ? 'Save Changes'
+                    : 'Create Product'}
+            </button>
+          </div>
         </div>
       </form>
 

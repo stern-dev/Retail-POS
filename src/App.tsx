@@ -59,6 +59,7 @@ import { AnalyticsShiftsView } from './components/AnalyticsShiftsView';
 import { ShiftModal } from './components/ShiftModal';
 import { StoreSettingsModal } from './components/StoreSettingsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { FloatingStoreAssistant } from './components/FloatingStoreAssistant';
 
 function PosWorkspace() {
   const isOnline = useOnlineStatus();
@@ -715,6 +716,13 @@ function PosWorkspace() {
           onClose={() => setShowSettingsModal(false)}
         />
       )}
+
+      <FloatingStoreAssistant
+        store={store}
+        userUid={user.uid}
+        userRole={userRole}
+        isOnline={isOnline}
+      />
     </div>
   );
 }
