@@ -161,7 +161,19 @@ export function sanitizeTransferItems(
 export interface StockTransferFilterOptions {
   search: string;
   status: 'all' | StockTransferStatus;
-  locationId: 'all' | string;
+  fromLocationId?: 'all' | string;
+  toLocationId?: 'all' | string;
+  locationId?: 'all' | string;
+  locationCodesById?: ReadonlyMap<string, string> | Record<string, string>;
+}
+
+function getLocationCode(
+  locationId: string,
+  lookup?: ReadonlyMap<string, string> | Record<string, string>,
+): string {
+  if (!lookup) return '';
+  if (lookup instanceof Map) return lookup.get(locationId) ?? '';
+  return (lookup as Record<string, string>)[locationId] ?? '';
 }
 
 export function filterStockTransfers(
@@ -172,6 +184,21 @@ export function filterStockTransfers(
   return transfers.filter((tr) => {
     if (filters.status !== 'all' && tr.status !== filters.status) return false;
     if (
+      filters.fromLocationId &&
+      filters.fromLocationId !== 'all' &&
+      tr.fromLocationId !== filters.fromLocationId
+    ) {
+      return false;
+    }
+    if (
+      filters.toLocationId &&
+      filters.toLocationId !== 'all' &&
+      tr.toLocationId !== filters.toLocationId
+    ) {
+      return false;
+    }
+    if (
+      filters.locationId &&
       filters.locationId !== 'all' &&
       tr.fromLocationId !== filters.locationId &&
       tr.toLocationId !== filters.locationId
@@ -180,11 +207,18 @@ export function filterStockTransfers(
     }
     if (!q) return true;
     const statusLabel = getTransferStatusMeta(tr.status).label.toLowerCase();
+    const fromCode = getLocationCode(tr.fromLocationId, filters.locationCodesById).toLowerCase();
+    const toCode = getLocationCode(tr.toLocationId, filters.locationCodesById).toLowerCase();
     return (
       tr.transferNumber.toLowerCase().includes(q) ||
       tr.fromLocationName.toLowerCase().includes(q) ||
       tr.toLocationName.toLowerCase().includes(q) ||
+      (fromCode ? fromCode.includes(q) : false) ||
+      (toCode ? toCode.includes(q) : false) ||
       tr.createdByName.toLowerCase().includes(q) ||
+      (tr.shippedByName ? tr.shippedByName.toLowerCase().includes(q) : false) ||
+      (tr.receivedByName ? tr.receivedByName.toLowerCase().includes(q) : false) ||
+      (tr.cancelledByName ? tr.cancelledByName.toLowerCase().includes(q) : false) ||
       tr.notes.toLowerCase().includes(q) ||
       statusLabel.includes(q) ||
       tr.items.some(

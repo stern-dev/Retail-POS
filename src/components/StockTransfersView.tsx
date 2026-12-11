@@ -80,7 +80,8 @@ export function StockTransfersView({
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | StockTransferStatus>('all');
-  const [locationFilter, setLocationFilter] = useState<'all' | string>('all');
+  const [fromLocationId, setFromLocationId] = useState<'all' | string>('all');
+  const [toLocationId, setToLocationId] = useState<'all' | string>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyTransferId, setBusyTransferId] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
@@ -146,23 +147,37 @@ export function StockTransfersView({
 
   const summary = useMemo(() => computeTransferSummaryStats(transfers), [transfers]);
 
+  const locationCodesById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const loc of locations) {
+      map.set(loc.id, loc.code);
+    }
+    return map;
+  }, [locations]);
+
   const filtered = useMemo(
     () =>
       filterStockTransfers(transfers, {
         search,
         status: statusFilter,
-        locationId: locationFilter,
+        fromLocationId,
+        toLocationId,
+        locationCodesById,
       }),
-    [transfers, search, statusFilter, locationFilter],
+    [transfers, search, statusFilter, fromLocationId, toLocationId, locationCodesById],
   );
 
   const hasActiveFilters =
-    search.trim().length > 0 || statusFilter !== 'all' || locationFilter !== 'all';
+    search.trim().length > 0 ||
+    statusFilter !== 'all' ||
+    fromLocationId !== 'all' ||
+    toLocationId !== 'all';
 
   const resetFilters = () => {
     setSearch('');
     setStatusFilter('all');
-    setLocationFilter('all');
+    setFromLocationId('all');
+    setToLocationId('all');
   };
 
   const handleExportCsv = () => {
@@ -290,24 +305,37 @@ export function StockTransfersView({
 
       {/* Saved Locations Inline Metadata & Actions Toolbar */}
       <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
-          <div className="relative flex-1 max-w-md">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1">
+          <div className="relative flex-1 min-w-[220px] max-w-sm">
             <Search className="w-4 h-4 text-[#64748B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search transfer #, SKU, location, or staff..."
+              placeholder="Search transfer #, site/code, SKU, staff, or note..."
               aria-label="Search stock transfers"
-              className="w-full pl-10 pr-4 py-2 rounded-lg glass-panel border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+              data-testid="transfers-search-input"
+              className="w-full pl-10 pr-9 py-2 rounded-lg glass-panel border text-sm text-[#F1F5F9] focus:outline-none focus:border-amber-500"
             />
+            {search.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                aria-label="Clear transfer search"
+                data-testid="transfers-clear-search-btn"
+                className="p-1 rounded text-[#94A3B8] hover:text-[#F1F5F9] absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as 'all' | StockTransferStatus)}
             aria-label="Filter transfers by status"
-            className="px-3 py-2 rounded-lg glass-panel border text-xs font-medium text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+            data-testid="transfers-status-filter"
+            className="px-3 py-2 rounded-lg glass-panel border text-xs font-medium text-[#F1F5F9] focus:outline-none focus:border-amber-500 whitespace-nowrap shrink-0"
           >
             <option value="all">All Statuses</option>
             <option value="pending">Pending</option>
@@ -317,15 +345,31 @@ export function StockTransfersView({
           </select>
 
           <select
-            value={locationFilter}
-            onChange={(e) => setLocationFilter(e.target.value)}
-            aria-label="Filter transfers by location"
-            className="px-3 py-2 rounded-lg glass-panel border text-xs font-medium text-[#F1F5F9] focus:outline-none focus:border-amber-500"
+            value={fromLocationId}
+            onChange={(e) => setFromLocationId(e.target.value)}
+            aria-label="Filter transfers by source location"
+            data-testid="transfers-from-filter"
+            className="px-3 py-2 rounded-lg glass-panel border text-xs font-medium text-[#F1F5F9] focus:outline-none focus:border-amber-500 whitespace-nowrap shrink-0"
           >
-            <option value="all">All Locations</option>
+            <option value="all">From: All Locations</option>
             {locations.map((loc) => (
               <option key={loc.id} value={loc.id}>
-                {loc.name} ({loc.code})
+                From: {loc.name} ({loc.code}){loc.active ? '' : ' · Archived'}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={toLocationId}
+            onChange={(e) => setToLocationId(e.target.value)}
+            aria-label="Filter transfers by destination location"
+            data-testid="transfers-to-filter"
+            className="px-3 py-2 rounded-lg glass-panel border text-xs font-medium text-[#F1F5F9] focus:outline-none focus:border-amber-500 whitespace-nowrap shrink-0"
+          >
+            <option value="all">To: All Locations</option>
+            {locations.map((loc) => (
+              <option key={loc.id} value={loc.id}>
+                To: {loc.name} ({loc.code}){loc.active ? '' : ' · Archived'}
               </option>
             ))}
           </select>

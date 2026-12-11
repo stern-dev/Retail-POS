@@ -151,27 +151,69 @@ describe('stockTransfers helpers', () => {
     ]);
   });
 
-  it('filters transfers by search, status, and location, and computes KPI summary stats', () => {
+  it('filters transfers by search, status, and separate from/to locations, and computes KPI summary stats', () => {
     const byStatus = filterStockTransfers(sampleTransfers, {
       search: '',
       status: 'in_transit',
-      locationId: 'all',
+      fromLocationId: 'all',
+      toLocationId: 'all',
     });
     expect(byStatus.map((t) => t.id)).toEqual(['trf_1']);
 
-    const byLocation = filterStockTransfers(sampleTransfers, {
+    const byFromLocation = filterStockTransfers(sampleTransfers, {
       search: '',
       status: 'all',
-      locationId: 'loc_store_east',
+      fromLocationId: 'loc_wh_north',
+      toLocationId: 'all',
     });
-    expect(byLocation.map((t) => t.id)).toEqual(['trf_3']);
+    expect(byFromLocation.map((t) => t.id)).toEqual(['trf_2', 'trf_3']);
+
+    const byToLocation = filterStockTransfers(sampleTransfers, {
+      search: '',
+      status: 'all',
+      fromLocationId: 'all',
+      toLocationId: MAIN_STORE_LOCATION_ID,
+    });
+    expect(byToLocation.map((t) => t.id)).toEqual(['trf_2']);
+
+    const byExactRoute = filterStockTransfers(sampleTransfers, {
+      search: '',
+      status: 'all',
+      fromLocationId: 'loc_wh_north',
+      toLocationId: 'loc_store_east',
+    });
+    expect(byExactRoute.map((t) => t.id)).toEqual(['trf_3']);
+
+    const bySiteCode = filterStockTransfers(sampleTransfers, {
+      search: 'WH-NORTH',
+      status: 'all',
+      locationCodesById: {
+        [MAIN_STORE_LOCATION_ID]: 'MAIN',
+        loc_wh_north: 'WH-NORTH',
+        loc_store_east: 'EAST',
+      },
+    });
+    expect(bySiteCode.map((t) => t.id)).toEqual(['trf_1', 'trf_2', 'trf_3']);
 
     const bySearch = filterStockTransfers(sampleTransfers, {
       search: 'Devon',
       status: 'all',
-      locationId: 'all',
     });
     expect(bySearch.map((t) => t.id)).toEqual(['trf_2']);
+
+    const withActors: StockTransfer[] = [
+      {
+        ...sampleTransfers[0],
+        shippedByName: 'Mina Logistics',
+        receivedByName: 'Leo Receiver',
+      },
+    ];
+    expect(
+      filterStockTransfers(withActors, { search: 'Mina', status: 'all' }).map((t) => t.id),
+    ).toEqual(['trf_1']);
+    expect(
+      filterStockTransfers(withActors, { search: 'Leo', status: 'all' }).map((t) => t.id),
+    ).toEqual(['trf_1']);
 
     expect(computeTransferSummaryStats(sampleTransfers)).toEqual({
       totalCount: 3,

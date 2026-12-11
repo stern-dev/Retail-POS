@@ -377,4 +377,145 @@ describe('Stock Transfers Tracking Log UI Integration', () => {
     expect(screen.queryByTestId('transfer-ship-btn-trf_1')).not.toBeInTheDocument();
     expect(screen.queryByTestId('transfer-cancel-btn-trf_1')).not.toBeInTheDocument();
   });
+
+  it('filters transfers independently by From and To location dropdowns (including archived sites) and searches by code, SKU, staff, and notes', async () => {
+    const user = userEvent.setup();
+    const createObjectUrlSpy = vi.fn(() => 'blob:mock-trf-csv');
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectUrlSpy, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectUrlSpy, writable: true });
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    const archivedSite: StoreLocation = {
+      id: 'loc_old_depot',
+      name: 'West Depot',
+      code: 'WEST',
+      kind: 'warehouse',
+      address: '10 Old Mill Rd',
+      isPrimary: false,
+      active: false,
+      createdByUid: 'mgr_1',
+    };
+
+    const outboundFromMain: StockTransfer = {
+      ...pendingTransfer,
+      id: 'trf_out',
+      transferNumber: 'TRF-20261210-OUT1',
+    };
+
+    const inboundToMain: StockTransfer = {
+      id: 'trf_in',
+      transferNumber: 'TRF-20261210-IN02',
+      fromLocationId: 'loc_wh_north',
+      fromLocationName: 'Northside Warehouse',
+      fromIsPrimary: false,
+      toLocationId: 'main_store',
+      toLocationName: 'Counterline Flagship',
+      toIsPrimary: true,
+      status: 'received',
+      stockImpact: 'inbound_added',
+      totalUnits: 6,
+      items: [
+        { productId: 'prod_2', sku: 'CER-002', productName: 'Ceramic Pour-Over', quantity: 6 },
+      ],
+      notes: 'Restock pallet from North',
+      createdByUid: 'mgr_2',
+      createdByName: 'Devon Ortiz',
+      receivedByUid: 'mgr_1',
+      receivedByName: 'Clara Vance',
+      createdAt: Timestamp.fromDate(new Date('2026-12-10T08:00:00.000Z')),
+    };
+
+    const archivedMovement: StockTransfer = {
+      id: 'trf_arch',
+      transferNumber: 'TRF-20261209-OLD3',
+      fromLocationId: 'loc_old_depot',
+      fromLocationName: 'West Depot',
+      fromIsPrimary: false,
+      toLocationId: 'loc_wh_north',
+      toLocationName: 'Northside Warehouse',
+      toIsPrimary: false,
+      status: 'received',
+      stockImpact: 'external_only',
+      totalUnits: 4,
+      items: [{ productId: 'prod_1', sku: 'APP-001', productName: 'Linen Apron', quantity: 4 }],
+      notes: 'Closing depot sweep',
+      createdByUid: 'mgr_1',
+      createdByName: 'Clara Vance',
+      createdAt: Timestamp.fromDate(new Date('2026-12-09T08:00:00.000Z')),
+    };
+
+    mockedFetchLocations.mockResolvedValue({
+      locations: [...initialLocations, archivedSite],
+      fromOfflineFallback: false,
+    });
+    mockedFetchTransfers.mockResolvedValue({
+      transfers: [outboundFromMain, inboundToMain, archivedMovement],
+      lastDoc: null,
+      hasMore: false,
+      fromOfflineFallback: false,
+    });
+
+    render(
+      <InventoryView
+        store={sampleStore}
+        products={sampleProducts}
+        isOnline
+        canManageCatalog
+        staffUid="mgr_1"
+        staffName="Clara Vance"
+      />,
+    );
+
+    await user.click(screen.getByRole('tab', { name: 'Adjustment Log' }));
+    await user.click(screen.getByTestId('log-mode-transfers'));
+
+    expect(await screen.findByText('TRF-20261210-OUT1')).toBeInTheDocument();
+    expect(screen.getByText('TRF-20261210-IN02')).toBeInTheDocument();
+    expect(screen.getByText('TRF-20261209-OLD3')).toBeInTheDocument();
+
+    const fromSelect = screen.getByTestId('transfers-from-filter');
+    const toSelect = screen.getByTestId('transfers-to-filter');
+
+    // Archived sites and Main Store both appear in From/To dropdowns
+    expect(fromSelect).toHaveTextContent('West Depot (WEST) · Archived');
+    expect(toSelect).toHaveTextContent('Counterline Flagship (MAIN)');
+
+    // Filter strictly by destination = Northside Warehouse (matches outboundFromMain + archivedMovement, excludes inboundToMain)
+    await user.selectOptions(toSelect, 'loc_wh_north');
+    expect(screen.getByText('TRF-20261210-OUT1')).toBeInTheDocument();
+    expect(screen.getByText('TRF-20261209-OLD3')).toBeInTheDocument();
+    expect(screen.queryByText('TRF-20261210-IN02')).not.toBeInTheDocument();
+
+    // Combine with source = archived West Depot
+    await user.selectOptions(fromSelect, 'loc_old_depot');
+    expect(screen.getByText('TRF-20261209-OLD3')).toBeInTheDocument();
+    expect(screen.queryByText('TRF-20261210-OUT1')).not.toBeInTheDocument();
+
+    // Export filtered CSV
+    await user.click(screen.getByRole('button', { name: 'Export CSV' }));
+    expect(createObjectUrlSpy).toHaveBeenCalledTimes(1);
+
+    // Clear all filters
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getByText('TRF-20261210-IN02')).toBeInTheDocument();
+
+    // Search by note/SKU/site code and clear with inline X button
+    const searchInput = screen.getByTestId('transfers-search-input');
+    await user.type(searchInput, 'CER-002');
+    expect(screen.getByText('TRF-20261210-IN02')).toBeInTheDocument();
+    expect(screen.queryByText('TRF-20261210-OUT1')).not.toBeInTheDocument();
+
+    await user.click(screen.getByTestId('transfers-clear-search-btn'));
+    expect(screen.getByText('TRF-20261210-OUT1')).toBeInTheDocument();
+
+    // Search by archived site code WEST
+    await user.type(searchInput, 'WEST');
+    expect(screen.getByText('TRF-20261209-OLD3')).toBeInTheDocument();
+    expect(screen.queryByText('TRF-20261210-OUT1')).not.toBeInTheDocument();
+
+    anchorClickSpy.mockRestore();
+  });
 });
