@@ -518,4 +518,137 @@ describe('Stock Transfers Tracking Log UI Integration', () => {
 
     anchorClickSpy.mockRestore();
   });
+
+  it('syncs segmented status bar (All, Pending, Completed, Cancelled) with the status dropdown and exports filtered rows with locations, SKUs, and staff details', async () => {
+    const user = userEvent.setup();
+    const exportedBlobs: Blob[] = [];
+    const createObjectUrlSpy = vi.fn((blob: Blob) => {
+      exportedBlobs.push(blob);
+      return 'blob:mock-status-csv';
+    });
+    const revokeObjectUrlSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectUrlSpy, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectUrlSpy, writable: true });
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    const pendingRow: StockTransfer = {
+      ...pendingTransfer,
+      id: 'trf_p',
+      transferNumber: 'TRF-20261210-PEND',
+      status: 'pending',
+    };
+    const inTransitRow: StockTransfer = {
+      ...pendingTransfer,
+      id: 'trf_t',
+      transferNumber: 'TRF-20261210-TRNS',
+      status: 'in_transit',
+      stockImpact: 'outbound_deducted',
+      shippedByUid: 'mgr_2',
+      shippedByName: 'Mina Logistics',
+      shippedAt: Timestamp.fromDate(new Date('2026-12-10T10:00:00.000Z')),
+    };
+    const completedRow: StockTransfer = {
+      ...pendingTransfer,
+      id: 'trf_c',
+      transferNumber: 'TRF-20261210-DONE',
+      status: 'received',
+      stockImpact: 'outbound_deducted',
+      shippedByUid: 'mgr_2',
+      shippedByName: 'Mina Logistics',
+      receivedByUid: 'mgr_1',
+      receivedByName: 'Clara Vance',
+    };
+    const cancelledRow: StockTransfer = {
+      ...pendingTransfer,
+      id: 'trf_x',
+      transferNumber: 'TRF-20261210-CANC',
+      status: 'cancelled',
+      cancelledByUid: 'mgr_1',
+      cancelledByName: 'Clara Vance',
+    };
+
+    mockedFetchTransfers.mockResolvedValue({
+      transfers: [pendingRow, inTransitRow, completedRow, cancelledRow],
+      lastDoc: null,
+      hasMore: false,
+      fromOfflineFallback: false,
+    });
+
+    render(
+      <InventoryView
+        store={sampleStore}
+        products={sampleProducts}
+        isOnline
+        canManageCatalog
+        staffUid="mgr_1"
+        staffName="Clara Vance"
+      />,
+    );
+
+    await user.click(screen.getByRole('tab', { name: 'Adjustment Log' }));
+    await user.click(screen.getByTestId('log-mode-transfers'));
+
+    expect(await screen.findByText('TRF-20261210-PEND')).toBeInTheDocument();
+
+    const statusSelect = screen.getByTestId('transfers-status-filter') as HTMLSelectElement;
+    const allPill = screen.getByTestId('transfers-status-pill-all');
+    const pendingPill = screen.getByTestId('transfers-status-pill-pending');
+    const completedPill = screen.getByTestId('transfers-status-pill-completed');
+    const cancelledPill = screen.getByTestId('transfers-status-pill-cancelled');
+
+    expect(allPill).toHaveAttribute('aria-selected', 'true');
+    expect(statusSelect.value).toBe('all');
+
+    // Click Pending pill -> groups Pending + In Transit and syncs dropdown
+    await user.click(pendingPill);
+    expect(pendingPill).toHaveAttribute('aria-selected', 'true');
+    expect(statusSelect.value).toBe('pending_group');
+    expect(screen.getByText('TRF-20261210-PEND')).toBeInTheDocument();
+    expect(screen.getByText('TRF-20261210-TRNS')).toBeInTheDocument();
+    expect(screen.queryByText('TRF-20261210-DONE')).not.toBeInTheDocument();
+    expect(screen.queryByText('TRF-20261210-CANC')).not.toBeInTheDocument();
+
+    // Select In Transit specifically in dropdown -> keeps Pending pill active
+    await user.selectOptions(statusSelect, 'in_transit');
+    expect(pendingPill).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('TRF-20261210-TRNS')).toBeInTheDocument();
+    expect(screen.queryByText('TRF-20261210-PEND')).not.toBeInTheDocument();
+
+    // Export filtered CSV and verify full location, SKU, and staff columns for TRF-20261210-TRNS only
+    await user.click(screen.getByTestId('transfers-export-csv-btn'));
+    expect(exportedBlobs).toHaveLength(1);
+    const csvText = await exportedBlobs[0].text();
+    expect(csvText).toContain('From Code');
+    expect(csvText).toContain('SKUs');
+    expect(csvText).toContain('Shipped By');
+    expect(csvText).toContain('TRF-20261210-TRNS');
+    expect(csvText).toContain('Mina Logistics');
+    expect(csvText).toContain('APP-001');
+    expect(csvText).not.toContain('TRF-20261210-PEND');
+    expect(csvText).not.toContain('TRF-20261210-DONE');
+
+    // Click Completed pill -> filters to received and syncs dropdown
+    await user.click(completedPill);
+    expect(completedPill).toHaveAttribute('aria-selected', 'true');
+    expect(statusSelect.value).toBe('received');
+    expect(screen.getByText('TRF-20261210-DONE')).toBeInTheDocument();
+    expect(screen.queryByText('TRF-20261210-TRNS')).not.toBeInTheDocument();
+
+    // Click Cancelled pill -> filters to cancelled and syncs dropdown
+    await user.click(cancelledPill);
+    expect(cancelledPill).toHaveAttribute('aria-selected', 'true');
+    expect(statusSelect.value).toBe('cancelled');
+    expect(screen.getByText('TRF-20261210-CANC')).toBeInTheDocument();
+
+    // Click All pill -> shows all 4 rows
+    await user.click(allPill);
+    expect(allPill).toHaveAttribute('aria-selected', 'true');
+    expect(statusSelect.value).toBe('all');
+    expect(screen.getByText('TRF-20261210-PEND')).toBeInTheDocument();
+    expect(screen.getByText('TRF-20261210-DONE')).toBeInTheDocument();
+
+    anchorClickSpy.mockRestore();
+  });
 });

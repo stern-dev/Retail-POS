@@ -11,6 +11,7 @@ import {
   RefreshCw,
   ScanBarcode,
   Search,
+  Smartphone,
   Vibrate,
   VibrateOff,
   Volume2,
@@ -19,6 +20,7 @@ import {
 import { BarcodeMatchSource, productMatchesSearchQuery } from '../lib/barcodeMatching';
 import { formatCents } from '../lib/format';
 import { isHapticsSupported, primeScannerAudio } from '../lib/scannerAudio';
+import { useScannerHubOptional } from '../context/ScannerHubContext';
 import { Product, Store } from '../types/pos';
 import { ScanBannerState } from './CameraScannerModal';
 
@@ -79,6 +81,7 @@ export function RegisterScanWorkspace({
   onQuickCreate,
   onExitScanMode,
 }: RegisterScanWorkspaceProps) {
+  const hub = useScannerHubOptional();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const controlsRef = useRef<IScannerControls | null>(null);
   const onScanRef = useRef(onScan);
@@ -454,6 +457,27 @@ export function RegisterScanWorkspace({
             <span>{hapticsEnabled ? 'Vibrate On' : 'Vibrate Off'}</span>
           </button>
 
+          {hub && (
+            <button
+              type="button"
+              data-testid="scan-workspace-open-hub-btn"
+              onClick={() => hub.setHubModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                hub.connectedDeviceSummary.phoneConnected ||
+                hub.connectedDeviceSummary.serialConnected
+                  ? 'glass-surface border-emerald-500/45 text-emerald-300 hover:border-emerald-400'
+                  : 'glass-surface text-[#CBD5E1] hover:border-amber-500/60 hover:text-[#F1F5F9]'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>External Scanners</span>
+              {(hub.connectedDeviceSummary.phoneConnected ||
+                hub.connectedDeviceSummary.serialConnected) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onExitScanMode}
@@ -522,9 +546,20 @@ export function RegisterScanWorkspace({
               )}
 
               {cameraStatus === 'error' && (
-                <div className="p-5 text-center space-y-2 max-w-xs">
+                <div className="p-5 text-center space-y-3 max-w-xs">
                   <Camera className="w-6 h-6 text-[#64748B] mx-auto" />
                   <p className="text-xs text-[#CBD5E1] leading-relaxed">{cameraError}</p>
+                  {hub && (
+                    <button
+                      type="button"
+                      data-testid="scan-workspace-fallback-open-hub-btn"
+                      onClick={() => hub.setHubModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                      <span>Pair Phone Camera or External Scanner</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

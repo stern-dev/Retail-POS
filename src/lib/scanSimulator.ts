@@ -16,6 +16,8 @@ export type ScanSimulationSource =
   | 'manual'
   | 'catalog_pick'
   | 'hid_burst'
+  | 'phone_camera'
+  | 'serial_port'
   | 'unknown_test';
 
 export type SimulatedStockState =
@@ -103,6 +105,10 @@ export function getScanSourceLabel(source: ScanSimulationSource): string {
       return 'Catalog Pick';
     case 'hid_burst':
       return 'HID Burst';
+    case 'phone_camera':
+      return 'Phone Camera';
+    case 'serial_port':
+      return 'Wired Serial';
     case 'unknown_test':
       return 'Unknown Test';
   }

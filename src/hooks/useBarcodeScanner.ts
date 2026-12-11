@@ -1,10 +1,15 @@
 import { useEffect, useRef } from 'react';
+import { HidTerminator, normalizeScannedCode } from '../lib/externalScanner';
 
 interface UseBarcodeScannerOptions {
   enabled: boolean;
   minLength?: number;
   maxInterCharMs?: number;
-  onScan: (code: string) => void;
+  terminator?: HidTerminator;
+  stripPrefix?: string;
+  stripSuffix?: string;
+  captureInsideInputs?: boolean;
+  onScan: (code: string, rawCode: string) => void;
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -15,14 +20,24 @@ function isEditableElement(target: EventTarget | null): boolean {
   return Boolean(target.closest('[contenteditable="true"]'));
 }
 
+function isTerminatorKey(key: string, terminator: HidTerminator): boolean {
+  if (terminator === 'enter') return key === 'Enter';
+  if (terminator === 'tab') return key === 'Tab';
+  return key === 'Enter' || key === 'Tab';
+}
+
 /**
  * Listens globally for USB/Bluetooth HID keyboard-wedge barcode scanners.
- * Hardware scanners emit printable characters rapidly (<55ms apart) ending with Enter.
+ * Hardware scanners emit printable characters rapidly (<55ms apart) ending with Enter or Tab.
  */
 export function useBarcodeScanner({
   enabled,
   minLength = 3,
   maxInterCharMs = 55,
+  terminator = 'enter',
+  stripPrefix = '',
+  stripSuffix = '',
+  captureInsideInputs = false,
   onScan,
 }: UseBarcodeScannerOptions): void {
   const onScanRef = useRef(onScan);
@@ -46,17 +61,18 @@ export function useBarcodeScanner({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (isEditableElement(e.target)) return;
+      if (!captureInsideInputs && isEditableElement(e.target)) return;
 
       const now = performance.now();
 
-      if (e.key === 'Enter') {
+      if (isTerminatorKey(e.key, terminator)) {
         if (buffer.length >= minLength && now - lastKeyTime <= maxInterCharMs * 3) {
           e.preventDefault();
-          const code = buffer.trim();
+          const rawCode = buffer;
+          const code = normalizeScannedCode(rawCode, { stripPrefix, stripSuffix });
           clearBuffer();
           if (code.length >= minLength) {
-            onScanRef.current(code);
+            onScanRef.current(code, rawCode);
           }
         } else {
           clearBuffer();
@@ -74,7 +90,7 @@ export function useBarcodeScanner({
         if (resetTimer !== null) {
           window.clearTimeout(resetTimer);
         }
-        resetTimer = window.setTimeout(clearBuffer, 150);
+        resetTimer = window.setTimeout(clearBuffer, Math.max(150, maxInterCharMs * 3));
       }
     };
 
@@ -83,5 +99,5 @@ export function useBarcodeScanner({
       window.removeEventListener('keydown', handleKeyDown);
       clearBuffer();
     };
-  }, [enabled, minLength, maxInterCharMs]);
+  }, [enabled, minLength, maxInterCharMs, terminator, stripPrefix, stripSuffix, captureInsideInputs]);
 }

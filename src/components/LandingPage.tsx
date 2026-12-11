@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
-import { ArrowRight, ChevronDown, Store } from 'lucide-react';
+import { ArrowRight, ChevronDown, ScanBarcode, Store } from 'lucide-react';
 import { auth, googleProvider } from '../lib/firebase';
+import { formatGoogleSignInError } from '../lib/externalScanner';
 import { LiveDemoRegister } from './LiveDemoRegister';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface LandingPageProps {
   isAuthenticated?: boolean;
   onReturnToTerminal?: () => void;
+  pendingCompanionMode?: boolean;
+  pendingPairCode?: string;
 }
 
 const PRICING_TIERS = [
@@ -109,12 +112,18 @@ const FAQ_ITEMS = [
   },
 ] as const;
 
-export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: LandingPageProps) {
+export function LandingPage({
+  isAuthenticated = false,
+  onReturnToTerminal,
+  pendingCompanionMode = false,
+  pendingPairCode = '',
+}: LandingPageProps) {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [heroImageFailed, setHeroImageFailed] = useState(false);
   const [annualBilling, setAnnualBilling] = useState(true);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const isPhonePairingPending = !isAuthenticated && (pendingCompanionMode || Boolean(pendingPairCode));
 
   const handleLaunchPos = async () => {
     if (isAuthenticated && onReturnToTerminal) {
@@ -126,7 +135,7 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to sign in. Please allow popups and try again.');
+      setAuthError(formatGoogleSignInError(err));
     } finally {
       setSigningIn(false);
     }
@@ -176,8 +185,53 @@ export function LandingPage({ isAuthenticated = false, onReturnToTerminal }: Lan
 
       {authError && (
         <div className="relative z-10 mx-auto max-w-6xl w-full px-6 pt-4">
-          <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+          <div
+            role="alert"
+            data-testid="landing-auth-error"
+            className="p-3.5 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-200 leading-relaxed"
+          >
             {authError}
+          </div>
+        </div>
+      )}
+
+      {isPhonePairingPending && (
+        <div className="relative z-10 mx-auto max-w-6xl w-full px-6 pt-5">
+          <div
+            data-testid="phone-pairing-signin-banner"
+            className="p-4 sm:p-5 rounded-xl glass-elevated border border-amber-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+          >
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-400 shrink-0">
+                <ScanBarcode className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-semibold text-[#F1F5F9]">
+                    Phone Camera Pairing Ready
+                  </p>
+                  {pendingPairCode && (
+                    <span className="font-mono text-xs font-bold tracking-[0.18em] text-amber-400">
+                      Code {pendingPairCode}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#CBD5E1] leading-relaxed">
+                  Sign in with the same Google account as your workstation (or an invited store staff account) to pair your camera scanner.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              data-testid="phone-pairing-signin-btn"
+              onClick={handleLaunchPos}
+              disabled={signingIn}
+              className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>{signingIn ? 'Signing in...' : 'Sign In with Google to Pair'}</span>
+              <ArrowRight className="w-4 h-4 shrink-0" />
+            </button>
           </div>
         </div>
       )}

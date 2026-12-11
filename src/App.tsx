@@ -4,7 +4,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -60,6 +60,20 @@ import { ShiftModal } from './components/ShiftModal';
 import { StoreSettingsModal } from './components/StoreSettingsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { FloatingStoreAssistant } from './components/FloatingStoreAssistant';
+import { ExternalScannerHubModal } from './components/ExternalScannerHubModal';
+import { PhoneScannerCompanionView } from './components/PhoneScannerCompanionView';
+import { ScannerHubProvider, useScannerHubOptional } from './context/ScannerHubContext';
+import { parseScannerUrlParams } from './lib/externalScanner';
+
+function TopBarWithScannerHub(
+  props: Omit<React.ComponentProps<typeof TopBar>, 'externalScannerActive'>,
+) {
+  const hub = useScannerHubOptional();
+  const externalScannerActive = Boolean(
+    hub?.connectedDeviceSummary.phoneConnected || hub?.connectedDeviceSummary.serialConnected,
+  );
+  return <TopBar {...props} externalScannerActive={externalScannerActive} />;
+}
 
 function PosWorkspace() {
   const isOnline = useOnlineStatus();
@@ -109,6 +123,15 @@ function PosWorkspace() {
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showLandingOverview, setShowLandingOverview] = useState(false);
+  const [initialScannerUrl] = useState(() =>
+    typeof window !== 'undefined'
+      ? parseScannerUrlParams(window.location.search)
+      : { pairCode: '', storeId: '', companionMode: false },
+  );
+  const [phoneCompanionMode, setPhoneCompanionMode] = useState(
+    () => initialScannerUrl.companionMode,
+  );
+  const [scannerHubOpen, setScannerHubOpen] = useState(false);
 
   useEffect(() => {
     void testConnection();
@@ -564,6 +587,10 @@ function PosWorkspace() {
     ).length;
   }, [displayProducts]);
 
+  const handleSwitchAccount = useCallback(async () => {
+    await signOut(auth);
+  }, []);
+
   if (!authReady || (user && storeLoading)) {
     return (
       <div className="relative min-h-screen bg-[#090B0E] text-[#94A3B8] flex items-center justify-center text-sm">
@@ -574,7 +601,12 @@ function PosWorkspace() {
   }
 
   if (!user) {
-    return <LandingPage />;
+    return (
+      <LandingPage
+        pendingCompanionMode={initialScannerUrl.companionMode}
+        pendingPairCode={initialScannerUrl.pairCode}
+      />
+    );
   }
 
   if (showLandingOverview) {
@@ -596,7 +628,17 @@ function PosWorkspace() {
         />
       );
     }
-    return <StoreOnboarding uid={user.uid} onStoreCreated={setOwnedStore} />;
+    return (
+      <StoreOnboarding
+        uid={user.uid}
+        userEmail={user.email}
+        pendingPairCode={
+          initialScannerUrl.companionMode ? initialScannerUrl.pairCode || 'SCANNER' : undefined
+        }
+        onSwitchAccount={handleSwitchAccount}
+        onStoreCreated={setOwnedStore}
+      />
+    );
   }
 
   const cashierName = user.displayName || user.email || 'Cashier';
@@ -605,21 +647,61 @@ function PosWorkspace() {
   const canRefund = userRole !== 'cashier';
   const canAccessSettings = userRole !== 'cashier';
 
-  return (
-    <div className="relative h-screen flex flex-col bg-[#090B0E] text-[#F1F5F9] overflow-hidden">
-      <div className="glass-ambient-canvas" aria-hidden="true" />
-      <TopBar
-        store={store}
-        userRole={userRole}
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        activeShift={displayActiveShift}
-        lowStockCount={lowStockCount}
-        onOpenShiftModal={() => setShowShiftModal(true)}
-        onOpenSettingsModal={() => {
-          if (canAccessSettings) setShowSettingsModal(true);
-        }}
+  const handleExitPhoneCompanion = () => {
+    setPhoneCompanionMode(false);
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('pair');
+        url.searchParams.delete('store');
+        url.searchParams.delete('mode');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      } catch {
+        // Ignore history update failures in restricted frames
+      }
+    }
+  };
+
+  if (phoneCompanionMode) {
+    return (
+      <PhoneScannerCompanionView
+        defaultStoreId={store.id}
+        targetStoreId={initialScannerUrl.storeId || store.id}
+        storeName={store.name}
+        userUid={user.uid}
+        userDisplayName={cashierName}
+        userEmail={user.email || undefined}
+        initialPairCode={initialScannerUrl.pairCode}
+        onSwitchAccount={handleSwitchAccount}
+        onExitCompanion={handleExitPhoneCompanion}
       />
+    );
+  }
+
+  return (
+    <ScannerHubProvider
+      storeId={store.id}
+      userUid={user.uid}
+      userName={cashierName}
+      scannerPaused={showShiftModal || showSettingsModal || scannerHubOpen}
+      hubModalOpen={scannerHubOpen}
+      setHubModalOpen={setScannerHubOpen}
+    >
+      <div className="relative h-screen flex flex-col bg-[#090B0E] text-[#F1F5F9] overflow-hidden">
+        <div className="glass-ambient-canvas" aria-hidden="true" />
+        <TopBarWithScannerHub
+          store={store}
+          userRole={userRole}
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          activeShift={displayActiveShift}
+          lowStockCount={lowStockCount}
+          onOpenScannerHub={() => setScannerHubOpen(true)}
+          onOpenShiftModal={() => setShowShiftModal(true)}
+          onOpenSettingsModal={() => {
+            if (canAccessSettings) setShowSettingsModal(true);
+          }}
+        />
 
       <main className="no-print relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden">
         {activeTab === 'register' && (
@@ -723,7 +805,20 @@ function PosWorkspace() {
         userRole={userRole}
         isOnline={isOnline}
       />
+
+      {scannerHubOpen && (
+        <ExternalScannerHubModal
+          storeId={store.id}
+          storeName={store.name}
+          onEnterPhoneCompanion={() => {
+            setScannerHubOpen(false);
+            setPhoneCompanionMode(true);
+          }}
+          onClose={() => setScannerHubOpen(false)}
+        />
+      )}
     </div>
+    </ScannerHubProvider>
   );
 }
 

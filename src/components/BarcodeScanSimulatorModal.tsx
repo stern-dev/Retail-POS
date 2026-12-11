@@ -22,6 +22,8 @@ import { Product, SCHEMA_LIMITS, Store } from '../types/pos';
 import { formatCents } from '../lib/format';
 import { computeProductMargin } from '../lib/poCostAnalytics';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
+import { useExternalScanConsumer } from '../context/ScannerHubContext';
+import { ScanDispatchFeedback } from '../lib/externalScanner';
 import {
   loadScannerHapticsEnabled,
   loadScannerMuted,
@@ -152,14 +154,14 @@ export function BarcodeScanSimulatorModal({
   );
 
   const executeScan = useCallback(
-    (rawCode: string, source: ScanSimulationSource) => {
+    (rawCode: string, source: ScanSimulationSource): ScanDispatchFeedback | undefined => {
       primeScannerAudio();
       const result = resolveSimulatedScan(products, rawCode, {
         source,
         mode,
         copyMode,
       });
-      if (!result.code) return;
+      if (!result.code) return undefined;
 
       setLatestResult(result);
       setScanHistory((prev) => appendScanHistory(prev, result, 10));
@@ -169,15 +171,39 @@ export function BarcodeScanSimulatorModal({
         if (mode === 'instant_print') {
           onLaunchThermalPrint(result.matchedProduct, result.queuedLabelCount);
         }
+        return {
+          status: 'matched',
+          message: `Matched ${result.matchedProduct.name}`,
+        };
       } else {
         emitScanFeedback('error');
+        return {
+          status: 'unknown',
+          message: `Unknown barcode ${result.code}`,
+        };
       }
     },
     [copyMode, emitScanFeedback, mode, onLaunchThermalPrint, products],
   );
 
-  useBarcodeScanner({
+  const hasScannerHub = useExternalScanConsumer({
+    id: 'scan-simulator',
     enabled: burstBuffer === null,
+    priority: 40,
+    onScan: (scan) => {
+      setInputCode(scan.code);
+      const source: ScanSimulationSource =
+        scan.channel === 'phone'
+          ? 'phone_camera'
+          : scan.channel === 'serial'
+            ? 'serial_port'
+            : 'hid_burst';
+      return executeScan(scan.code, source);
+    },
+  });
+
+  useBarcodeScanner({
+    enabled: !hasScannerHub && burstBuffer === null,
     onScan: (code) => {
       setInputCode(code);
       executeScan(code, 'hid_burst');

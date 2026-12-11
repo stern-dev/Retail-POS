@@ -1318,6 +1318,125 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ScannerSession": {
+      "title": "ScannerSession",
+      "description": "Workstation-to-phone wireless barcode scanner pairing session synchronized in real time.",
+      "type": "object",
+      "properties": {
+        "pairingCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 12,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "hostUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "connected", "closed"]
+        },
+        "targetContext": {
+          "type": "string",
+          "enum": ["auto", "register", "inventory"]
+        },
+        "phoneUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "phoneLabel": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "lastAckSeq": {
+          "type": "integer"
+        },
+        "lastAckCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "lastAckStatus": {
+          "type": "string",
+          "enum": ["none", "matched", "unknown", "out_of_stock", "inactive", "stocked", "info"]
+        },
+        "lastAckMessage": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 140
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "pairingCode",
+        "hostUid",
+        "hostName",
+        "status",
+        "targetContext",
+        "phoneUid",
+        "phoneLabel",
+        "lastAckSeq",
+        "lastAckCode",
+        "lastAckStatus",
+        "lastAckMessage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScannerScan": {
+      "title": "ScannerScan",
+      "description": "Immutable barcode scan event transmitted from a paired phone camera companion to a workstation.",
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "source": {
+          "type": "string",
+          "enum": ["phone_camera", "phone_manual"]
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "seq",
+        "code",
+        "source",
+        "senderUid",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1380,6 +1499,14 @@
     "/stores/{storeId}/labelPresets/{presetId}": {
       "schema": { "$ref": "#/entities/LabelPreset" },
       "description": "Shared thermal label and custom pricing presets accessible to store owners and managers."
+    },
+    "/stores/{storeId}/scannerSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ScannerSession" },
+      "description": "Workstation barcode scanner pairing sessions for wireless phone camera companions."
+    },
+    "/stores/{storeId}/scannerSessions/{sessionId}/scans/{scanId}": {
+      "schema": { "$ref": "#/entities/ScannerScan" },
+      "description": "Immutable barcode scan events emitted by a paired phone camera companion."
     },
     "/staffInvites/{inviteId}": {
       "schema": { "$ref": "#/entities/StaffInvite" },

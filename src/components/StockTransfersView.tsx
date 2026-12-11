@@ -20,15 +20,16 @@ import {
 import {
   Product,
   StockTransfer,
-  StockTransferStatus,
   StoreLocation,
 } from '../types/pos';
 import {
+  StockTransferStatusFilter,
   computeTransferSummaryStats,
   exportStockTransfersCsv,
   filterStockTransfers,
   formatTransferTimestamp,
   getLocationKindLabel,
+  getTransferStatusGroup,
   getTransferStatusMeta,
   getTransferStockImpactLabel,
   normalizeLocationsList,
@@ -79,7 +80,7 @@ export function StockTransfersView({
   const [notice, setNotice] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | StockTransferStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<StockTransferStatusFilter>('all');
   const [fromLocationId, setFromLocationId] = useState<'all' | string>('all');
   const [toLocationId, setToLocationId] = useState<'all' | string>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -182,7 +183,7 @@ export function StockTransfersView({
 
   const handleExportCsv = () => {
     if (filtered.length === 0) return;
-    const csv = exportStockTransfersCsv(filtered);
+    const csv = exportStockTransfersCsv(filtered, locations);
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -273,6 +274,8 @@ export function StockTransfersView({
     [locations],
   );
 
+  const activeStatusGroup = getTransferStatusGroup(statusFilter);
+
   return (
     <div className="space-y-4">
       {/* 4-Column Transfer KPI Strip */}
@@ -331,20 +334,6 @@ export function StockTransfersView({
           </div>
 
           <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | StockTransferStatus)}
-            aria-label="Filter transfers by status"
-            data-testid="transfers-status-filter"
-            className="px-3 py-2 rounded-lg glass-panel border text-xs font-medium text-[#F1F5F9] focus:outline-none focus:border-amber-500 whitespace-nowrap shrink-0"
-          >
-            <option value="all">All Statuses</option>
-            <option value="pending">Pending</option>
-            <option value="in_transit">In Transit</option>
-            <option value="received">Received</option>
-            <option value="cancelled">Cancelled</option>
-          </select>
-
-          <select
             value={fromLocationId}
             onChange={(e) => setFromLocationId(e.target.value)}
             aria-label="Filter transfers by source location"
@@ -373,6 +362,80 @@ export function StockTransfersView({
               </option>
             ))}
           </select>
+
+          <div
+            role="tablist"
+            aria-label="Filter transfers by status group"
+            data-testid="transfers-status-pills"
+            className="inline-flex items-center gap-1 p-1 rounded-lg glass-panel border shrink-0"
+          >
+            {(
+              [
+                {
+                  id: 'all',
+                  targetFilter: 'all',
+                  label: 'All',
+                  activeText: 'text-[#F1F5F9]',
+                  testId: 'transfers-status-pill-all',
+                },
+                {
+                  id: 'pending_group',
+                  targetFilter: 'pending_group',
+                  label: 'Pending',
+                  activeText: 'text-amber-300',
+                  testId: 'transfers-status-pill-pending',
+                },
+                {
+                  id: 'received',
+                  targetFilter: 'received',
+                  label: 'Completed',
+                  activeText: 'text-sage-300',
+                  testId: 'transfers-status-pill-completed',
+                },
+                {
+                  id: 'cancelled',
+                  targetFilter: 'cancelled',
+                  label: 'Cancelled',
+                  activeText: 'text-red-300',
+                  testId: 'transfers-status-pill-cancelled',
+                },
+              ] as const
+            ).map((tab) => {
+              const isSelected = activeStatusGroup === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={tab.testId}
+                  onClick={() => setStatusFilter(tab.targetFilter)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isSelected
+                      ? `bg-[#242936] ${tab.activeText}`
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as StockTransferStatusFilter)}
+            aria-label="Filter transfers by status"
+            data-testid="transfers-status-filter"
+            className="px-3 py-2 rounded-lg glass-panel border text-xs font-medium text-[#F1F5F9] focus:outline-none focus:border-amber-500 whitespace-nowrap shrink-0"
+          >
+            <option value="all">All Statuses</option>
+            <option value="pending_group">Pending &amp; In Transit</option>
+            <option value="pending">Pending Only</option>
+            <option value="in_transit">In Transit</option>
+            <option value="received">Completed</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 justify-between xl:justify-end">
@@ -388,6 +451,7 @@ export function StockTransfersView({
 
           <button
             type="button"
+            data-testid="transfers-export-csv-btn"
             onClick={handleExportCsv}
             disabled={filtered.length === 0}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg glass-surface border text-xs font-medium text-[#CBD5E1] hover:border-amber-500/60 hover:text-amber-300 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"

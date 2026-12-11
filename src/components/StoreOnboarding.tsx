@@ -1,14 +1,23 @@
 import React, { useState } from 'react';
 import { Store } from '../types/pos';
 import { createStore } from '../services/posService';
-import { Check, Store as StoreIcon } from 'lucide-react';
+import { Check, LogOut, ScanBarcode, Store as StoreIcon } from 'lucide-react';
 
 interface StoreOnboardingProps {
   uid: string;
+  userEmail?: string | null;
+  pendingPairCode?: string;
+  onSwitchAccount?: () => Promise<void> | void;
   onStoreCreated: (store: Store) => void;
 }
 
-export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
+export function StoreOnboarding({
+  uid,
+  userEmail,
+  pendingPairCode,
+  onSwitchAccount,
+  onStoreCreated,
+}: StoreOnboardingProps) {
   const [name, setName] = useState('Atelier & Co.');
   const [address, setAddress] = useState('214 Mercer Street, Suite 2B');
   const [phone, setPhone] = useState('(555) 234-8910');
@@ -54,6 +63,40 @@ export function StoreOnboarding({ uid, onStoreCreated }: StoreOnboardingProps) {
         onSubmit={handleSubmit}
         className="relative z-10 w-full max-w-xl glass-panel border rounded-xl p-8 space-y-6"
       >
+        {pendingPairCode && (
+          <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <ScanBarcode className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1">
+                <p className="text-xs font-semibold text-[#F1F5F9]">
+                  Pairing Phone Camera · <span className="font-mono text-amber-400">{pendingPairCode}</span>
+                </p>
+                <p className="text-xs text-[#CBD5E1] leading-relaxed">
+                  {userEmail ? (
+                    <>
+                      <strong>{userEmail}</strong> doesn&apos;t belong to an existing store yet. To pair with your workstation, switch to the store owner&apos;s Google account or ask the owner to invite <strong>{userEmail}</strong> in Store Settings → Staff.
+                    </>
+                  ) : (
+                    <>
+                      This Google account doesn&apos;t belong to an existing store yet. Switch to the store owner&apos;s Google account or ask the owner to send a staff invitation.
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+            {onSwitchAccount && (
+              <button
+                type="button"
+                onClick={() => void onSwitchAccount()}
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Switch Google Account</span>
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="flex items-start gap-3">
           <div className="p-2.5 rounded-lg glass-surface border text-amber-400">
             <StoreIcon className="w-5 h-5" />

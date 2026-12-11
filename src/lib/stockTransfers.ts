@@ -158,9 +158,32 @@ export function sanitizeTransferItems(
   return Array.from(byProduct.values());
 }
 
+export type StockTransferStatusFilter = 'all' | 'pending_group' | StockTransferStatus;
+export type StockTransferStatusGroup = 'all' | 'pending_group' | 'received' | 'cancelled';
+
+export function matchesTransferStatusFilter(
+  status: StockTransferStatus,
+  filter: StockTransferStatusFilter,
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'pending_group') return status === 'pending' || status === 'in_transit';
+  return status === filter;
+}
+
+export function getTransferStatusGroup(
+  filter: StockTransferStatusFilter,
+): StockTransferStatusGroup {
+  if (filter === 'all') return 'all';
+  if (filter === 'pending_group' || filter === 'pending' || filter === 'in_transit') {
+    return 'pending_group';
+  }
+  if (filter === 'received') return 'received';
+  return 'cancelled';
+}
+
 export interface StockTransferFilterOptions {
   search: string;
-  status: 'all' | StockTransferStatus;
+  status: StockTransferStatusFilter;
   fromLocationId?: 'all' | string;
   toLocationId?: 'all' | string;
   locationId?: 'all' | string;
@@ -182,7 +205,7 @@ export function filterStockTransfers(
 ): StockTransfer[] {
   const q = filters.search.trim().toLowerCase();
   return transfers.filter((tr) => {
-    if (filters.status !== 'all' && tr.status !== filters.status) return false;
+    if (!matchesTransferStatusFilter(tr.status, filters.status)) return false;
     if (
       filters.fromLocationId &&
       filters.fromLocationId !== 'all' &&
@@ -279,42 +302,92 @@ export function formatTransferTimestamp(ts?: StockTransfer['createdAt']): string
   }
 }
 
-export function exportStockTransfersCsv(transfers: readonly StockTransfer[]): string {
+function formatTimestampIso(ts?: StockTransfer['createdAt']): string {
+  if (!ts) return '';
+  try {
+    return ts.toDate().toISOString();
+  } catch {
+    return '';
+  }
+}
+
+export function exportStockTransfersCsv(
+  transfers: readonly StockTransfer[],
+  locations: readonly StoreLocation[] = [],
+): string {
+  const locationsById = new Map<string, StoreLocation>();
+  for (const loc of locations) {
+    locationsById.set(loc.id, loc);
+  }
+
   const header = [
     'Transfer #',
     'Status',
     'From Location',
+    'From Code',
+    'From Type',
     'To Location',
+    'To Code',
+    'To Type',
+    'SKU Count',
     'Total Units',
-    'Items',
+    'SKUs',
+    'Items & Quantities',
     'Stock Impact',
     'Created By',
     'Created At',
+    'Shipped By',
+    'Shipped At',
+    'Received By',
+    'Received At',
+    'Cancelled By',
+    'Cancelled At',
     'Notes',
   ];
 
   const rows = transfers.map((tr) => {
-    let isoTime = '';
-    if (tr.createdAt) {
-      try {
-        isoTime = tr.createdAt.toDate().toISOString();
-      } catch {
-        isoTime = '';
-      }
-    }
+    const fromLoc = locationsById.get(tr.fromLocationId);
+    const toLoc = locationsById.get(tr.toLocationId);
+    const fromCode = fromLoc?.code ?? (tr.fromIsPrimary ? 'MAIN' : '');
+    const fromType = fromLoc
+      ? getLocationKindLabel(fromLoc.kind)
+      : tr.fromIsPrimary
+        ? 'Storefront'
+        : '';
+    const toCode = toLoc?.code ?? (tr.toIsPrimary ? 'MAIN' : '');
+    const toType = toLoc
+      ? getLocationKindLabel(toLoc.kind)
+      : tr.toIsPrimary
+        ? 'Storefront'
+        : '';
+
+    const skusList = tr.items.map((item) => item.sku).join('; ');
     const itemsSummary = tr.items
       .map((item) => `${item.sku} (${item.productName}) x${item.quantity}`)
       .join('; ');
+
     return [
       sanitizeCsvCell(tr.transferNumber),
       sanitizeCsvCell(getTransferStatusMeta(tr.status).label),
       sanitizeCsvCell(tr.fromLocationName),
+      sanitizeCsvCell(fromCode),
+      sanitizeCsvCell(fromType),
       sanitizeCsvCell(tr.toLocationName),
+      sanitizeCsvCell(toCode),
+      sanitizeCsvCell(toType),
+      tr.items.length,
       tr.totalUnits,
+      sanitizeCsvCell(skusList),
       sanitizeCsvCell(itemsSummary),
       sanitizeCsvCell(getTransferStockImpactLabel(tr.stockImpact)),
       sanitizeCsvCell(tr.createdByName),
-      sanitizeCsvCell(isoTime),
+      sanitizeCsvCell(formatTimestampIso(tr.createdAt)),
+      sanitizeCsvCell(tr.shippedByName ?? ''),
+      sanitizeCsvCell(formatTimestampIso(tr.shippedAt)),
+      sanitizeCsvCell(tr.receivedByName ?? ''),
+      sanitizeCsvCell(formatTimestampIso(tr.receivedAt)),
+      sanitizeCsvCell(tr.cancelledByName ?? ''),
+      sanitizeCsvCell(formatTimestampIso(tr.cancelledAt)),
       sanitizeCsvCell(tr.notes),
     ];
   });

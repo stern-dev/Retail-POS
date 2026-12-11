@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BrowserCodeReader, BrowserMultiFormatReader, IScannerControls } from '@zxing/browser';
-import { AlertTriangle, Camera, CheckCircle2, Flashlight, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Camera, CheckCircle2, Flashlight, RefreshCw, ScanBarcode, Smartphone, X } from 'lucide-react';
 import { Product } from '../types/pos';
 import { formatCents } from '../lib/format';
+import { useScannerHubOptional } from '../context/ScannerHubContext';
 
 export type ScanBannerState =
   | {
@@ -52,6 +53,7 @@ export function CameraScannerModal({
   onScan,
   onClose,
 }: CameraScannerModalProps) {
+  const hub = useScannerHubOptional();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const controlsRef = useRef<IScannerControls | null>(null);
   const onScanRef = useRef(onScan);
@@ -299,6 +301,25 @@ export function CameraScannerModal({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {hub && (
+            <button
+              type="button"
+              data-testid="camera-modal-open-hub-btn"
+              onClick={() => {
+                onClose();
+                hub.setHubModalOpen(true);
+              }}
+              className="px-2.5 py-1.5 rounded-lg glass-surface border border-white/10 hover:border-amber-500/60 text-xs font-medium text-[#CBD5E1] hover:text-[#F1F5F9] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Smartphone className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>Pair Phone / USB</span>
+              {(hub.connectedDeviceSummary.phoneConnected ||
+                hub.connectedDeviceSummary.serialConnected) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => void handleToggleTorch()}
@@ -422,9 +443,23 @@ export function CameraScannerModal({
           )}
 
           {cameraStatus === 'error' && (
-            <div className="p-5 text-center space-y-2 max-w-xs">
+            <div className="p-5 text-center space-y-3 max-w-xs">
               <Camera className="w-6 h-6 text-[#64748B] mx-auto" />
               <p className="text-xs text-[#CBD5E1] leading-relaxed">{cameraError}</p>
+              {hub && (
+                <button
+                  type="button"
+                  data-testid="camera-fallback-open-hub-btn"
+                  onClick={() => {
+                    onClose();
+                    hub.setHubModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+                >
+                  <ScanBarcode className="w-3.5 h-3.5 shrink-0" />
+                  <span>Connect Phone Camera or External Scanner</span>
+                </button>
+              )}
             </div>
           )}
         </div>

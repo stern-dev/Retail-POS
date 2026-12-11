@@ -1,5 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Check, RotateCcw, Search } from 'lucide-react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  RotateCcw,
+  Search,
+  Smartphone,
+  X,
+} from 'lucide-react';
 import { Product, SCHEMA_LIMITS, StockAdjustmentReason } from '../types/pos';
 import { computeStocktakeRow, StocktakeMode } from '../lib/catalogImport';
 import {
@@ -7,7 +16,20 @@ import {
   STOCK_ADJUSTMENT_REASON_OPTIONS,
 } from '../lib/stockAdjustment';
 import { applyBulkStocktake, StocktakeAdjustmentInput } from '../services/posService';
-import { productMatchesSearchQuery } from '../lib/barcodeMatching';
+import { findProductByBarcodeOrSku, productMatchesSearchQuery } from '../lib/barcodeMatching';
+import { useExternalScanConsumer, useScannerHubOptional } from '../context/ScannerHubContext';
+import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
+import {
+  ExternalScanChannel,
+  getExternalScanChannelLabel,
+  ScanDispatchFeedback,
+} from '../lib/externalScanner';
+import {
+  loadScannerHapticsEnabled,
+  loadScannerMuted,
+  playScanBeep,
+  triggerScanHaptics,
+} from '../lib/scannerAudio';
 
 interface QuickStocktakeSheetProps {
   storeId: string;
@@ -40,8 +62,18 @@ export function QuickStocktakeSheet({
   const [saving, setSaving] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [lastStocktakeScan, setLastStocktakeScan] = useState<{
+    kind: 'counted' | 'unknown';
+    code: string;
+    channel: ExternalScanChannel;
+    productName?: string;
+    newQty?: number;
+  } | null>(null);
 
+  const hub = useScannerHubOptional();
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const inputsByIdRef = useRef(inputsById);
+  inputsByIdRef.current = inputsById;
 
   const trackedProducts = useMemo(
     () => products.filter((p) => p.trackInventory),
@@ -142,6 +174,97 @@ export function QuickStocktakeSheet({
     }
   };
 
+  const handleStocktakeScan = useCallback(
+    (rawCode: string, channel: ExternalScanChannel): ScanDispatchFeedback | undefined => {
+      const code = rawCode.trim();
+      if (!code) return undefined;
+
+      const matched = findProductByBarcodeOrSku(trackedProducts, code);
+      const muted = loadScannerMuted();
+      const haptics = loadScannerHapticsEnabled();
+
+      if (!matched) {
+        if (!muted) playScanBeep('error');
+        if (haptics) triggerScanHaptics('error');
+        setLastStocktakeScan({
+          kind: 'unknown',
+          code,
+          channel,
+        });
+        return {
+          status: 'unknown',
+          message: `Barcode ${code} not in tracked stocktake`,
+        };
+      }
+
+      if (!muted) playScanBeep('success');
+      if (haptics) triggerScanHaptics('success');
+
+      const product = matched.product;
+      const currentRaw = (inputsByIdRef.current[product.id] ?? '').trim();
+
+      let nextInputStr = '';
+      let displayNewQty = product.stockQty;
+
+      if (mode === 'restock') {
+        const currentDelta = /^[+-]?\d+$/.test(currentRaw) ? Number.parseInt(currentRaw, 10) : 0;
+        const nextDelta = currentDelta + 1;
+        nextInputStr = nextDelta >= 0 ? `+${nextDelta}` : String(nextDelta);
+        displayNewQty = Math.max(0, product.stockQty + nextDelta);
+      } else {
+        const base = /^\d+$/.test(currentRaw) ? Number.parseInt(currentRaw, 10) : product.stockQty;
+        const nextCount = base + 1;
+        nextInputStr = String(nextCount);
+        displayNewQty = nextCount;
+      }
+
+      setInputsById((prev) => ({
+        ...prev,
+        [product.id]: nextInputStr,
+      }));
+      if (search && !productMatchesSearchQuery(product, search)) {
+        setSearch('');
+      }
+      if (filter === 'low' && product.stockQty > product.lowStockThreshold) {
+        setFilter('all');
+      }
+
+      setLastStocktakeScan({
+        kind: 'counted',
+        code,
+        channel,
+        productName: product.name,
+        newQty: displayNewQty,
+      });
+
+      window.setTimeout(() => {
+        const el = inputRefs.current[product.id];
+        if (el) {
+          el.focus();
+          el.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+        }
+      }, 0);
+
+      return {
+        status: 'stocked',
+        message: `Counted: ${product.name} (Qty ${displayNewQty})`,
+      };
+    },
+    [trackedProducts, mode, search, filter],
+  );
+
+  const hasScannerHub = useExternalScanConsumer({
+    id: 'quick-stocktake',
+    enabled: !saving,
+    priority: 30,
+    onScan: (scan) => handleStocktakeScan(scan.code, scan.channel),
+  });
+
+  useBarcodeScanner({
+    enabled: !hasScannerHub && !saving,
+    onScan: (code) => handleStocktakeScan(code, 'hid'),
+  });
+
   const handleApply = async () => {
     if (!isOnline || summary.modifiedCount === 0 || summary.invalidCount > 0 || saving) return;
     setSaving(true);
@@ -192,30 +315,54 @@ export function QuickStocktakeSheet({
           </div>
         </div>
 
-        {/* Mode Toggle: Counted Qty vs Add / Restock */}
-        <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border">
-          <button
-            type="button"
-            onClick={() => handleModeSwitch('count')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              mode === 'count'
-                ? 'bg-[#242936] text-amber-300'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            Counted Qty
-          </button>
-          <button
-            type="button"
-            onClick={() => handleModeSwitch('restock')}
-            className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-              mode === 'restock'
-                ? 'bg-[#242936] text-sage-300'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            Add / Restock
-          </button>
+        {/* External Scanners + Mode Toggle */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {hub && (
+            <button
+              type="button"
+              data-testid="stocktake-external-scanners-btn"
+              onClick={() => hub.setHubModalOpen(true)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                hub.connectedDeviceSummary.phoneConnected ||
+                hub.connectedDeviceSummary.serialConnected
+                  ? 'glass-surface border-emerald-500/45 text-emerald-300 hover:border-emerald-400'
+                  : 'glass-surface text-[#CBD5E1] hover:border-amber-500/60 hover:text-[#F1F5F9]'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>External Scanners</span>
+              {(hub.connectedDeviceSummary.phoneConnected ||
+                hub.connectedDeviceSummary.serialConnected) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          {/* Mode Toggle: Counted Qty vs Add / Restock */}
+          <div className="flex items-center gap-1 p-1 rounded-lg glass-panel border">
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('count')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                mode === 'count'
+                  ? 'bg-[#242936] text-amber-300'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              Counted Qty
+            </button>
+            <button
+              type="button"
+              onClick={() => handleModeSwitch('restock')}
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                mode === 'restock'
+                  ? 'bg-[#242936] text-sage-300'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              Add / Restock
+            </button>
+          </div>
         </div>
       </div>
 
@@ -223,6 +370,49 @@ export function QuickStocktakeSheet({
         <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>Offline mode active. Reconnect to save batch stocktake adjustments.</span>
+        </div>
+      )}
+
+      {lastStocktakeScan && (
+        <div
+          data-testid="stocktake-scan-status"
+          role="status"
+          className={`px-4 py-2.5 rounded-xl glass-panel border flex items-center justify-between gap-3 text-xs ${
+            lastStocktakeScan.kind === 'counted'
+              ? 'border-emerald-500/45 text-[#F1F5F9]'
+              : 'border-amber-500/55 text-amber-200'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {lastStocktakeScan.kind === 'counted' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            )}
+            <p className="truncate">
+              {lastStocktakeScan.kind === 'counted' ? (
+                <>
+                  Counted +1: <strong className="text-[#F1F5F9]">{lastStocktakeScan.productName}</strong>{' '}
+                  → <span className="font-mono text-emerald-300">{lastStocktakeScan.newQty}</span>{' '}
+                  <span className="text-[#94A3B8]">
+                    ({getExternalScanChannelLabel(lastStocktakeScan.channel)})
+                  </span>
+                </>
+              ) : (
+                <>
+                  Barcode <span className="font-mono text-amber-300">{lastStocktakeScan.code}</span> not found in tracked inventory ({getExternalScanChannelLabel(lastStocktakeScan.channel)})
+                </>
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLastStocktakeScan(null)}
+            aria-label="Dismiss stocktake scan banner"
+            className="p-1 rounded text-[#64748B] hover:text-[#F1F5F9] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 

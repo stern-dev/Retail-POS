@@ -66,6 +66,12 @@ import {
 } from '../lib/voiceCommands';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { useSpeechRecognition } from '../hooks/useSpeechRecognition';
+import { useExternalScanConsumer } from '../context/ScannerHubContext';
+import {
+  ExternalScanChannel,
+  getExternalScanChannelLabel,
+  ScanDispatchFeedback,
+} from '../lib/externalScanner';
 import {
   BarcodeMatchSource,
   findProductByBarcodeOrSku,
@@ -421,10 +427,14 @@ export function RegisterView({
     [scannerMuted, scannerHapticsEnabled],
   );
 
+  const [lastExternalChannel, setLastExternalChannel] = useState<ExternalScanChannel | null>(null);
+
   const handleBarcodeScan = useCallback(
-    (rawCode: string) => {
+    (rawCode: string, sourceChannel?: ExternalScanChannel): ScanDispatchFeedback | undefined => {
       const code = rawCode.trim();
-      if (!code) return;
+      if (!code) return undefined;
+
+      setLastExternalChannel(sourceChannel ?? null);
 
       const activeMatch = findProductByBarcodeOrSku(activeProducts, code);
       if (!activeMatch) {
@@ -440,6 +450,10 @@ export function RegisterView({
             status: 'inactive',
             matchSource: inactiveMatch.matchType,
           });
+          return {
+            status: 'inactive',
+            message: `${inactiveMatch.product.name} is hidden in Inventory`,
+          };
         } else {
           setLastMatchSource(null);
           setScanBanner({ kind: 'unknown', code });
@@ -450,8 +464,11 @@ export function RegisterView({
             status: 'unknown',
             matchSource: null,
           });
+          return {
+            status: 'unknown',
+            message: `Unknown barcode ${code}`,
+          };
         }
-        return;
       }
 
       const inCart = cartQtyByProduct.get(activeMatch.product.id) || 0;
@@ -466,7 +483,10 @@ export function RegisterView({
           status: 'out_of_stock',
           matchSource: activeMatch.matchType,
         });
-        return;
+        return {
+          status: 'out_of_stock',
+          message: `Out of stock: ${activeMatch.product.name}`,
+        };
       }
 
       const defaultMods = getDefaultModifiers(activeMatch.product);
@@ -488,6 +508,10 @@ export function RegisterView({
         status: 'added',
         matchSource: activeMatch.matchType,
       });
+      return {
+        status: 'matched',
+        message: `Added ${activeMatch.product.name} · ${formatCents(activeMatch.product.priceCents, store.currencySymbol)}`,
+      };
     },
     [
       activeProducts,
@@ -497,6 +521,7 @@ export function RegisterView({
       addItemToCart,
       emitScanFeedback,
       pushRecentScan,
+      store.currencySymbol,
     ],
   );
 
@@ -565,9 +590,16 @@ export function RegisterView({
     quickCreateBarcode !== null ||
     scannerPaused;
 
-  useBarcodeScanner({
+  const hasScannerHub = useExternalScanConsumer({
+    id: 'register-view',
     enabled: !anyModalOpen,
-    onScan: handleBarcodeScan,
+    priority: 20,
+    onScan: (scan) => handleBarcodeScan(scan.code, scan.channel),
+  });
+
+  useBarcodeScanner({
+    enabled: !hasScannerHub && !anyModalOpen,
+    onScan: (code) => handleBarcodeScan(code),
   });
 
   const notifyVoice = useCallback(
@@ -1277,6 +1309,14 @@ export function RegisterView({
                   <span className="font-mono tabular-nums text-sage-300">
                     {formatCents(scanBanner.product.priceCents, store.currencySymbol)}
                   </span>
+                  {lastExternalChannel && (
+                    <>
+                      <span className="text-[#64748B] mx-1.5">·</span>
+                      <span className="text-[#94A3B8]">
+                        via {getExternalScanChannelLabel(lastExternalChannel)}
+                      </span>
+                    </>
+                  )}
                 </p>
               )}
 
@@ -1284,6 +1324,11 @@ export function RegisterView({
                 <p className="truncate">
                   No catalog match for barcode{' '}
                   <span className="font-mono text-amber-400">{scanBanner.code}</span>
+                  {lastExternalChannel && (
+                    <span className="text-[#94A3B8]">
+                      {' '}· via {getExternalScanChannelLabel(lastExternalChannel)}
+                    </span>
+                  )}
                 </p>
               )}
 

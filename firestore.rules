@@ -591,6 +591,51 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    // Validation Blueprint: ScannerSession
+    function isValidScannerSession(data) {
+      return data.keys().hasAll([
+        'pairingCode', 'hostUid', 'hostName', 'status', 'targetContext',
+        'phoneUid', 'phoneLabel', 'lastAckSeq', 'lastAckCode',
+        'lastAckStatus', 'lastAckMessage', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'pairingCode', 'hostUid', 'hostName', 'status', 'targetContext',
+        'phoneUid', 'phoneLabel', 'lastAckSeq', 'lastAckCode',
+        'lastAckStatus', 'lastAckMessage', 'createdAt', 'updatedAt'
+      ])
+      && data.pairingCode is string
+      && data.pairingCode.size() >= 6
+      && data.pairingCode.size() <= 12
+      && data.pairingCode.matches('^[A-Z0-9]+$')
+      && data.hostUid is string && isValidId(data.hostUid)
+      && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80
+      && data.status in ['waiting', 'connected', 'closed']
+      && data.targetContext in ['auto', 'register', 'inventory']
+      && (data.phoneUid == null || (data.phoneUid is string && isValidId(data.phoneUid)))
+      && data.phoneLabel is string && data.phoneLabel.size() <= 60
+      && data.lastAckSeq is int && data.lastAckSeq >= 0 && data.lastAckSeq <= 1000000
+      && data.lastAckCode is string && data.lastAckCode.size() <= 64
+      && data.lastAckStatus in ['none', 'matched', 'unknown', 'out_of_stock', 'inactive', 'stocked', 'info']
+      && data.lastAckMessage is string && data.lastAckMessage.size() <= 140
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ScannerScan
+    function isValidScannerScan(data) {
+      return data.keys().hasAll([
+        'seq', 'code', 'source', 'senderUid', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'seq', 'code', 'source', 'senderUid', 'createdAt'
+      ])
+      && data.seq is int && data.seq >= 1 && data.seq <= 1000000
+      && data.code is string && data.code.size() >= 1 && data.code.size() <= 64
+      && data.source in ['phone_camera', 'phone_manual']
+      && data.senderUid is string && isValidId(data.senderUid)
+      && data.createdAt is timestamp;
+    }
+
     // Staff Invites Collection (Email Invitations & Employee Membership Lookup)
     match /staffInvites/{inviteId} {
       allow get: if isVerifiedUser()
@@ -1239,6 +1284,76 @@ service cloud.firestore {
             )
           );
         allow delete: if false;
+      }
+
+      // Scanner Pairing Sessions Subcollection (Wireless Phone Camera Companion)
+      match /scannerSessions/{sessionId} {
+        allow get: if isValidId(storeId) && isValidId(sessionId) && isStoreMember(storeId);
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(sessionId)
+          && isValidScannerSession(incoming())
+          && incoming().pairingCode == sessionId
+          && incoming().hostUid == request.auth.uid
+          && incoming().status == 'waiting'
+          && incoming().phoneUid == null
+          && incoming().phoneLabel == ''
+          && incoming().lastAckSeq == 0
+          && incoming().lastAckCode == ''
+          && incoming().lastAckStatus == 'none'
+          && incoming().lastAckMessage == ''
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isStoreMember(storeId);
+        allow update: if isVerifiedUser()
+          && isValidId(storeId)
+          && isValidId(sessionId)
+          && isValidScannerSession(incoming())
+          && isStoreMember(storeId)
+          && existing().status != 'closed'
+          && incoming().pairingCode == existing().pairingCode
+          && incoming().hostUid == existing().hostUid
+          && incoming().hostName == existing().hostName
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              existing().hostUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'targetContext', 'phoneUid', 'phoneLabel',
+                'lastAckSeq', 'lastAckCode', 'lastAckStatus', 'lastAckMessage', 'updatedAt'
+              ])
+            )
+            ||
+            (
+              (incoming().phoneUid == null || incoming().phoneUid == request.auth.uid)
+              && incoming().status in ['waiting', 'connected']
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'phoneUid', 'phoneLabel', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(storeId)
+          && isValidId(sessionId)
+          && isStoreMember(storeId)
+          && existing().hostUid == request.auth.uid;
+
+        match /scans/{scanId} {
+          allow get: if isValidId(storeId) && isValidId(sessionId) && isValidId(scanId) && isStoreMember(storeId);
+          allow list: if isValidId(storeId) && isValidId(sessionId) && isStoreMember(storeId);
+          allow create: if isVerifiedUser()
+            && isValidId(storeId)
+            && isValidId(sessionId)
+            && isValidId(scanId)
+            && isValidScannerScan(incoming())
+            && incoming().senderUid == request.auth.uid
+            && incoming().createdAt == request.time
+            && isStoreMember(storeId)
+            && exists(/databases/$(database)/documents/stores/$(storeId)/scannerSessions/$(sessionId))
+            && get(/databases/$(database)/documents/stores/$(storeId)/scannerSessions/$(sessionId)).data.status != 'closed';
+          allow update, delete: if false;
+        }
       }
     }
   }

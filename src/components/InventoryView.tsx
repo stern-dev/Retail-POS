@@ -15,6 +15,7 @@ import {
   Printer,
   ScanBarcode,
   Search,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react';
@@ -33,7 +34,11 @@ import {
   STOCK_ADJUSTMENT_REASON_OPTIONS,
 } from '../lib/stockAdjustment';
 import { adjustProductStock, deleteProduct, fetchSuppliers } from '../services/posService';
-import { productMatchesSearchQuery } from '../lib/barcodeMatching';
+import {
+  BarcodeMatchSource,
+  findProductByBarcodeOrSku,
+  productMatchesSearchQuery,
+} from '../lib/barcodeMatching';
 import { getCategoryAccentStyle } from '../lib/themeAccents';
 import {
   LabelPrintLayout,
@@ -43,6 +48,19 @@ import {
   mergeSavedProductIntoCatalog,
   saveQuickPrintPrefs,
 } from '../lib/thermalLabels';
+import { useExternalScanConsumer, useScannerHubOptional } from '../context/ScannerHubContext';
+import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
+import {
+  ExternalScanChannel,
+  getExternalScanChannelLabel,
+  ScanDispatchFeedback,
+} from '../lib/externalScanner';
+import {
+  loadScannerHapticsEnabled,
+  loadScannerMuted,
+  playScanBeep,
+  triggerScanHaptics,
+} from '../lib/scannerAudio';
 import { ProductEditorModal } from './ProductEditorModal';
 import { BulkImportModal } from './BulkImportModal';
 import { QuickStocktakeSheet } from './QuickStocktakeSheet';
@@ -107,6 +125,14 @@ export function InventoryView({
   const [suppliersLoading, setSuppliersLoading] = useState(false);
   const [suppliersOfflineFallback, setSuppliersOfflineFallback] = useState(false);
   const [pendingSupplierIdForPo, setPendingSupplierIdForPo] = useState<string | null>(null);
+  const [catalogScanCard, setCatalogScanCard] = useState<{
+    code: string;
+    channel: ExternalScanChannel;
+    matchType: BarcodeMatchSource | null;
+    product: Product | null;
+  } | null>(null);
+
+  const hub = useScannerHubOptional();
 
   const updateQuickPrintPrefs = useCallback((next: QuickPrintPrefs) => {
     setQuickPrintPrefs(next);
@@ -257,6 +283,86 @@ export function InventoryView({
     await deleteProduct(store.id, productId);
     setDeletingId(null);
   };
+
+  const handleInventoryScan = useCallback(
+    (rawCode: string, channel: ExternalScanChannel): ScanDispatchFeedback | undefined => {
+      const code = rawCode.trim();
+      if (!code) return undefined;
+
+      const matched = findProductByBarcodeOrSku(effectiveProductsForLabels, code);
+      const muted = loadScannerMuted();
+      const haptics = loadScannerHapticsEnabled();
+
+      if (!matched) {
+        if (!muted) playScanBeep('error');
+        if (haptics) triggerScanHaptics('error');
+        setCatalogScanCard({
+          code,
+          channel,
+          matchType: null,
+          product: null,
+        });
+        return {
+          status: 'unknown',
+          message: `Unknown barcode ${code}`,
+        };
+      }
+
+      if (!muted) playScanBeep('success');
+      if (haptics) triggerScanHaptics('success');
+
+      const prod = matched.product;
+      setCatalogScanCard({
+        code,
+        channel,
+        matchType: matched.matchType,
+        product: prod,
+      });
+
+      if (quickPrintPrefs.enabled && canManageCatalog) {
+        const labelQty = computeQuickPrintLabelCount(prod, quickPrintPrefs.copyMode);
+        setBannerNotice(
+          `Quick-Print: ${prod.name} · Opened thermal labels (${labelQty} sticker${labelQty === 1 ? '' : 's'}).`,
+        );
+        setLabelStudioLaunch({
+          counts: { [prod.id]: labelQty },
+          initialLayoutOverride: 'thermal',
+        });
+        return {
+          status: 'matched',
+          message: `Quick-Print: ${prod.name} (${labelQty})`,
+        };
+      }
+
+      return {
+        status: 'matched',
+        message: prod.trackInventory
+          ? `${prod.name} · ${prod.stockQty} on hand`
+          : `${prod.name} · Untracked`,
+      };
+    },
+    [effectiveProductsForLabels, quickPrintPrefs, canManageCatalog],
+  );
+
+  const catalogScanActive =
+    subTab === 'catalog' &&
+    !stocktakeOpen &&
+    !showScanSimulator &&
+    editingProduct === undefined &&
+    labelStudioLaunch === null &&
+    !showBulkImport;
+
+  const hasScannerHub = useExternalScanConsumer({
+    id: 'inventory-catalog',
+    enabled: catalogScanActive,
+    priority: 10,
+    onScan: (scan) => handleInventoryScan(scan.code, scan.channel),
+  });
+
+  useBarcodeScanner({
+    enabled: !hasScannerHub && catalogScanActive,
+    onScan: (code) => handleInventoryScan(code, 'hid'),
+  });
 
   if (stocktakeOpen) {
     return (
@@ -434,6 +540,26 @@ export function InventoryView({
                   </div>
                 )}
               </div>
+            )}
+            {hub && (
+              <button
+                type="button"
+                data-testid="inventory-external-scanners-btn"
+                onClick={() => hub.setHubModalOpen(true)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                  hub.connectedDeviceSummary.phoneConnected ||
+                  hub.connectedDeviceSummary.serialConnected
+                    ? 'glass-surface border-emerald-500/45 text-emerald-300 hover:border-emerald-400'
+                    : 'glass-surface text-[#F1F5F9] hover:border-amber-500/60'
+                }`}
+              >
+                <Smartphone className="w-4 h-4 text-amber-400" />
+                <span>External Scanners</span>
+                {(hub.connectedDeviceSummary.phoneConnected ||
+                  hub.connectedDeviceSummary.serialConnected) && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+                )}
+              </button>
             )}
             <button
               type="button"
@@ -666,6 +792,139 @@ export function InventoryView({
               ))}
             </div>
           </div>
+
+          {/* External Scan Lookup Action Bar */}
+          {catalogScanCard && (
+            <div
+              data-testid="inventory-external-scan-card"
+              className={`px-4 py-3 rounded-xl glass-panel border flex flex-wrap items-center justify-between gap-3 text-xs ${
+                catalogScanCard.product
+                  ? 'border-emerald-500/45 text-[#F1F5F9]'
+                  : 'border-amber-500/55 text-[#F1F5F9]'
+              }`}
+            >
+              {catalogScanCard.product ? (
+                <>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-[#F1F5F9] truncate">
+                        {catalogScanCard.product.name}
+                        <span className="text-[#64748B] font-normal mx-1.5">·</span>
+                        <span className="font-mono text-[#CBD5E1]">{catalogScanCard.product.sku}</span>
+                      </p>
+                      <p className="text-[11px] text-[#94A3B8] truncate mt-0.5">
+                        {formatCents(catalogScanCard.product.priceCents, store.currencySymbol)}
+                        {' · '}
+                        {catalogScanCard.product.trackInventory
+                          ? `${catalogScanCard.product.stockQty} on hand`
+                          : 'Untracked'}
+                        {' · '}
+                        Scanned <span className="font-mono text-[#CBD5E1]">{catalogScanCard.code}</span>
+                        {' via '}
+                        {getExternalScanChannelLabel(catalogScanCard.channel)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFilter('all');
+                        setSearch(catalogScanCard.product!.sku);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg glass-surface border text-xs font-medium text-[#CBD5E1] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap"
+                    >
+                      Filter in Table
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLabelStudioLaunch({
+                          counts: {
+                            [catalogScanCard.product!.id]: computeQuickPrintLabelCount(
+                              catalogScanCard.product!,
+                              quickPrintPrefs.copyMode,
+                            ),
+                          },
+                          initialLayoutOverride: 'thermal',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg glass-surface border text-xs font-medium text-amber-300 hover:border-amber-500/60 cursor-pointer whitespace-nowrap"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Print Thermal
+                    </button>
+                    {canManageCatalog && catalogScanCard.product.trackInventory && (
+                      <button
+                        type="button"
+                        disabled={!isOnline || quickAdjustSaving}
+                        onClick={() => void handleInstantRestock10(catalogScanCard.product!)}
+                        className="px-2.5 py-1.5 rounded-lg glass-surface border border-sage-500/45 text-xs font-mono font-medium text-sage-300 hover:border-sage-400 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                      >
+                        +10 Stock
+                      </button>
+                    )}
+                    {canManageCatalog && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingInitialBarcode('');
+                          setEditingProduct(catalogScanCard.product!);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg glass-surface border text-xs font-medium text-[#CBD5E1] hover:text-[#F1F5F9] cursor-pointer whitespace-nowrap"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCatalogScanCard(null)}
+                      aria-label="Dismiss scanned product card"
+                      className="p-1.5 rounded text-[#64748B] hover:text-[#F1F5F9] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <ScanBarcode className="w-4 h-4 text-amber-400 shrink-0" />
+                    <p className="truncate">
+                      Barcode <span className="font-mono text-amber-300">{catalogScanCard.code}</span> not found in catalog
+                      <span className="text-[#94A3B8]">
+                        {' '}· via {getExternalScanChannelLabel(catalogScanCard.channel)}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {canManageCatalog && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingInitialBarcode(catalogScanCard.code);
+                          setEditingProduct(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs cursor-pointer whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Create Product with Code
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setCatalogScanCard(null)}
+                      aria-label="Dismiss unknown scan card"
+                      className="p-1.5 rounded text-[#64748B] hover:text-[#F1F5F9] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Inventory Table */}
           <div className="glass-panel border rounded-xl overflow-hidden">

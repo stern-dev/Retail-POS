@@ -59,6 +59,10 @@ export const SCHEMA_LIMITS = {
   TRANSFER_NOTES_MAX: 300,
   TRANSFER_ITEMS_MAX: 50,
   TRANSFER_QTY_MAX: 100000,
+  SCANNER_CODE_MIN: 6,
+  SCANNER_CODE_MAX: 12,
+  SCANNER_DEVICE_LABEL_MAX: 60,
+  SCANNER_ACK_MESSAGE_MAX: 140,
 } as const;
 
 export const DEFAULT_LOYALTY_CONFIG = {
@@ -536,6 +540,45 @@ export interface StockTransfer {
   cancelledAt?: Timestamp | null;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export type ScannerSessionStatus = 'waiting' | 'connected' | 'closed';
+export type ScannerTargetContext = 'auto' | 'register' | 'inventory';
+export type ScannerAckStatus =
+  | 'none'
+  | 'matched'
+  | 'unknown'
+  | 'out_of_stock'
+  | 'inactive'
+  | 'stocked'
+  | 'info';
+
+export interface ScannerSession {
+  id: string;
+  pairingCode: string;
+  hostUid: string;
+  hostName: string;
+  status: ScannerSessionStatus;
+  targetContext: ScannerTargetContext;
+  phoneUid: string | null;
+  phoneLabel: string;
+  lastAckSeq: number;
+  lastAckCode: string;
+  lastAckStatus: ScannerAckStatus;
+  lastAckMessage: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type ScannerPhoneSource = 'phone_camera' | 'phone_manual';
+
+export interface ScannerScanEvent {
+  id: string;
+  seq: number;
+  code: string;
+  source: ScannerPhoneSource;
+  senderUid: string;
+  createdAt?: Timestamp | null;
 }
 
 export type WorkspaceTab = 'register' | 'inventory' | 'orders' | 'customers' | 'analytics';

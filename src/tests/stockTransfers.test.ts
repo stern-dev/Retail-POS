@@ -6,6 +6,7 @@ import {
   describeTransferStockPreview,
   exportStockTransfersCsv,
   filterStockTransfers,
+  getTransferStatusGroup,
   normalizeLocationsList,
   sanitizeLocationCode,
   sanitizeTransferItems,
@@ -215,6 +216,17 @@ describe('stockTransfers helpers', () => {
       filterStockTransfers(withActors, { search: 'Leo', status: 'all' }).map((t) => t.id),
     ).toEqual(['trf_1']);
 
+    const byPendingGroup = filterStockTransfers(sampleTransfers, {
+      search: '',
+      status: 'pending_group',
+    });
+    expect(byPendingGroup.map((t) => t.id)).toEqual(['trf_1', 'trf_3']);
+    expect(getTransferStatusGroup('pending_group')).toBe('pending_group');
+    expect(getTransferStatusGroup('in_transit')).toBe('pending_group');
+    expect(getTransferStatusGroup('received')).toBe('received');
+    expect(getTransferStatusGroup('cancelled')).toBe('cancelled');
+    expect(getTransferStatusGroup('all')).toBe('all');
+
     expect(computeTransferSummaryStats(sampleTransfers)).toEqual({
       totalCount: 3,
       pendingCount: 1,
@@ -224,12 +236,31 @@ describe('stockTransfers helpers', () => {
     });
   });
 
-  it('exports transfer CSV with formula-injection neutralization', () => {
-    const csv = exportStockTransfersCsv([sampleTransfers[1]]);
-    expect(csv).toContain('Transfer #,Status,From Location,To Location');
+  it('exports transfer CSV with full location, SKU, and staff audit columns plus formula neutralization', () => {
+    const csv = exportStockTransfersCsv(
+      [
+        {
+          ...sampleTransfers[1],
+          shippedByName: 'Mina Logistics',
+          shippedAt: Timestamp.fromDate(new Date('2026-12-09T12:00:00.000Z')),
+          receivedByName: 'Clara Vance',
+          receivedAt: Timestamp.fromDate(new Date('2026-12-09T14:00:00.000Z')),
+        },
+      ],
+      [mainStoreLoc, northWarehouseLoc, eastStoreLoc],
+    );
+    expect(csv).toContain(
+      'Transfer #,Status,From Location,From Code,From Type,To Location,To Code,To Type,SKU Count,Total Units,SKUs,Items & Quantities,Stock Impact,Created By,Created At,Shipped By,Shipped At,Received By,Received At,Cancelled By,Cancelled At,Notes',
+    );
     expect(csv).toContain('TRF-20261209-EFGH');
-    expect(csv).toContain("'=SUM(A1)");
+    expect(csv).toContain('Northside Warehouse,WH-NORTH,Warehouse');
+    expect(csv).toContain('Counterline Flagship,MAIN,Storefront');
+    expect(csv).toContain('CER-002');
     expect(csv).toContain('CER-002 (Ceramic Pour-Over) x6');
+    expect(csv).toContain('Devon Ortiz');
+    expect(csv).toContain('Mina Logistics');
+    expect(csv).toContain('Clara Vance');
+    expect(csv).toContain("'=SUM(A1)");
   });
 
   it('filters StockAdjustment rows by stock_transfer source, transfer reasons, and transfer number', () => {

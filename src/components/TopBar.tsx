@@ -1,5 +1,5 @@
 import { signOut } from 'firebase/auth';
-import { LogOut, Settings } from 'lucide-react';
+import { LogOut, ScanBarcode, Settings } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { Shift, Store, StoreRole, WorkspaceTab } from '../types/pos';
 
@@ -10,6 +10,8 @@ interface TopBarProps {
   onSelectTab: (tab: WorkspaceTab) => void;
   activeShift: Shift | null;
   lowStockCount: number;
+  externalScannerActive?: boolean;
+  onOpenScannerHub?: () => void;
   onOpenShiftModal: () => void;
   onOpenSettingsModal: () => void;
 }
@@ -21,6 +23,8 @@ export function TopBar({
   onSelectTab,
   activeShift,
   lowStockCount,
+  externalScannerActive = false,
+  onOpenScannerHub,
   onOpenShiftModal,
   onOpenSettingsModal,
 }: TopBarProps) {
@@ -95,8 +99,27 @@ export function TopBar({
         })}
       </nav>
 
-      {/* Zone 3: Primary Shift Action (+ Sign Out for Cashier since Settings is hidden) */}
+      {/* Zone 3: Scanners + Primary Shift Action (+ Sign Out for Cashier) */}
       <div className="flex items-center gap-2.5 shrink-0">
+        {onOpenScannerHub && (
+          <button
+            type="button"
+            data-testid="topbar-scanners-btn"
+            onClick={onOpenScannerHub}
+            title="Pair phone camera, USB/Bluetooth gun, or serial barcode scanner"
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              externalScannerActive
+                ? 'glass-surface border-emerald-500/45 text-emerald-300 hover:border-emerald-400'
+                : 'glass-surface border-[#242936] text-[#CBD5E1] hover:border-amber-500/60 hover:text-[#F1F5F9]'
+            }`}
+          >
+            <ScanBarcode className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Scanners</span>
+            {externalScannerActive && (
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+            )}
+          </button>
+        )}
         {isCashier && (
           <button
             type="button"
